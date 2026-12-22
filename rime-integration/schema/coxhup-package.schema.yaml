@@ -32,6 +32,7 @@ engine:
     - punctuator
     - selector
     - navigator
+    - lua_processor@coxhup_forget
     - express_editor
   segmentors:
     - ascii_segmentor

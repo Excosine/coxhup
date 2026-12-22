@@ -11,9 +11,9 @@ patch:
     inline_preedit: true            # 编码内嵌到应用中（候选窗不再显示编码行）
     candidate_format: '%c %@ '
     font_face: "微软雅黑"
-    font_point: 12
-    label_font_point: 11
-    comment_font_point: 11
+    font_point: 11
+    label_font_point: 10
+    comment_font_point: 10
     layout:
       margin_x: 10
       margin_y: 8

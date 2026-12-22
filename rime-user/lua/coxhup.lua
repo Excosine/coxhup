@@ -317,9 +317,54 @@ local function translate(input, seg, env)
   end
 end
 
+local function processor_init(env)
+end
+
+local function processor_func(key, env)
+  if key:release() or key:alt() or not key:ctrl() or not key:shift() then
+    return 2
+  end
+  if not key:repr():lower():find("delete", 1, true) then
+    return 2
+  end
+  local ctx = env.engine and env.engine.context
+  if not ctx or not ctx:has_menu() then
+    return 2
+  end
+  local selected = ctx:get_selected_candidate()
+  if not selected then
+    return 2
+  end
+  local full_input = ctx.input or ""
+  local key_name = candidate_key(full_input, selected.start, selected._end,
+    selected.text)
+  if not state.meta[key_name] then
+    return 2
+  end
+  if not state.bridge or not state.session or not state.bridge.forget then
+    return 2
+  end
+  local changed = state.bridge.forget(state.session, selected.text)
+  if not changed then
+    return 2
+  end
+  state.meta[key_name] = nil
+  state.last_selected = nil
+  ctx:refresh_non_confirmed_composition()
+  return 1
+end
+
 local function fini(env)
   -- Keep the Rust session alive: Rime may construct this translator again.
   -- Sessions are replaced in init() when the configured paths change.
 end
 
-return { init = init, func = translate, fini = fini }
+return {
+  init = init,
+  func = translate,
+  fini = fini,
+  processor = {
+    init = processor_init,
+    func = processor_func,
+  },
+}

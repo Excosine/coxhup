@@ -19,9 +19,10 @@ Weasel
 
 - `default.custom.yaml`：启用 `coxhup` schema，默认每页 7 个候选；
 - `weasel.custom.yaml`：Fluent 浅色横向候选栏、圆角和轻阴影，启用 `inline_preedit`；
-- `coxhup.schema.yaml`：使用 `lua_translator@coxhup_translator`；
-- `rime.lua`：导入 `coxhup` Lua 模块；
-- `lua/coxhup.lua`：Rime candidate / 光标 / 选择学习的 Lua 适配层；
+- `coxhup.schema.yaml`：使用 `lua_translator@coxhup_translator` 和
+  `lua_processor@coxhup_forget`；
+- `rime.lua`：导入 `coxhup` translator 和候选窗删除处理器；
+- `lua/coxhup.lua`：Rime candidate / 光标 / 选择学习 / 删除记忆的 Lua 适配层；
 - `lua/coxhup_bridge.dll`：需要构建，不入库；
 - `lua/coxhup.dll`：Rust 核心 cdylib，需要构建，不入库；
 - `user_memory.tsv`：Rust 用户记忆，运行时生成，不入库。
@@ -101,6 +102,15 @@ target\release\user_memory.exe rime-user\user_memory.tsv reset
 
 发布包中也包含 `user_memory.exe`。
 
+候选窗内可以直接删除当前高亮候选的记忆：
+
+```text
+Ctrl+Shift+Delete
+```
+
+它会删除该文本的临时/半永久用户词和选择计数，并刷新候选列表。`Ctrl+Alt+Delete`
+是 Windows 保留的安全注意序列，不能使用。
+
 ## 打包
 
 ```powershell
@@ -116,6 +126,7 @@ target\release\user_memory.exe rime-user\user_memory.tsv reset
 - `style/horizontal: true`：横向候选；
 - `style/inline_preedit: true`：输入显示在目标程序文本框；
 - 候选窗口只显示候选和注释；
+- 字体 `11`，序号/注释字体 `10`；
 - 配色使用 Rime 主题工坊的 `custom_light` / `custom_dark`。
 
 ## 开发用户目录

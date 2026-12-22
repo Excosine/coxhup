@@ -20,6 +20,7 @@ using CloseFn = void (*)(CoxhupSession*);
 using QueryFn = char* (*)(CoxhupSession*, const char*, size_t);
 using LearnFn = void (*)(CoxhupSession*, const char*, const char*, const char*);
 using RejectFn = void (*)(CoxhupSession*, const char*);
+using ForgetFn = int (*)(CoxhupSession*, const char*);
 using FreeFn = void (*)(char*);
 
 struct RustApi {
@@ -29,6 +30,7 @@ struct RustApi {
   QueryFn query = nullptr;
   LearnFn learn = nullptr;
   RejectFn reject = nullptr;
+  ForgetFn forget = nullptr;
   FreeFn free_string = nullptr;
 };
 
@@ -53,10 +55,12 @@ bool LoadRust(const char* path, std::string* error) {
   api.learn = reinterpret_cast<LearnFn>(GetProcAddress(api.module, "coxhup_learn_commit"));
   api.reject =
       reinterpret_cast<RejectFn>(GetProcAddress(api.module, "coxhup_learn_rejection"));
+  api.forget =
+      reinterpret_cast<ForgetFn>(GetProcAddress(api.module, "coxhup_forget_candidate"));
   api.free_string =
       reinterpret_cast<FreeFn>(GetProcAddress(api.module, "coxhup_free_string"));
   if (!api.open || !api.close || !api.query || !api.learn || !api.reject ||
-      !api.free_string) {
+      !api.forget || !api.free_string) {
     *error = "missing coxhup exports in " + std::string(path);
     return false;
   }
@@ -216,11 +220,23 @@ int l_reject(lua_State* L) {
   return 0;
 }
 
+int l_forget(lua_State* L) {
+  auto* handle = CheckHandle(L, 1);
+  const char* text = luaL_checkstring(L, 2);
+  int changed = 0;
+  if (handle->session) {
+    changed = Api().forget(handle->session, text);
+  }
+  lua_pushboolean(L, changed != 0);
+  return 1;
+}
+
 const luaL_Reg kFunctions[] = {
     {"open", l_open},
     {"query", l_query},
     {"learn", l_learn},
     {"reject", l_reject},
+    {"forget", l_forget},
     {"close", l_close},
     {nullptr, nullptr},
 };

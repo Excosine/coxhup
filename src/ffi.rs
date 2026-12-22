@@ -5,7 +5,7 @@
 //! All lifecycle and candidate semantics stay in the Rust core.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::ptr;
 
@@ -239,6 +239,23 @@ pub extern "C" fn coxhup_learn_rejection(session: *mut CoxhupSession, texts_tsv:
     session.decoder.learn_rejection(&texts);
 }
 
+/// Delete a candidate's user words and selection count. Returns 1 if
+/// anything changed, 0 otherwise.
+#[no_mangle]
+pub extern "C" fn coxhup_forget_candidate(
+    session: *mut CoxhupSession,
+    text: *const c_char,
+) -> c_int {
+    if session.is_null() || text.is_null() {
+        return 0;
+    }
+    let Ok(text) = (unsafe { CStr::from_ptr(text) }).to_str() else {
+        return 0;
+    };
+    let session = unsafe { &*session };
+    c_int::from(session.decoder.forget_candidate(text))
+}
+
 #[no_mangle]
 pub extern "C" fn coxhup_free_string(value: *mut c_char) {
     if !value.is_null() {
@@ -298,6 +315,12 @@ mod tests {
         let saved = fs::read_to_string(dir.join("user_memory.tsv")).unwrap();
         assert!(saved.contains("神里"), "learned user memory: {saved:?}");
         assert!(saved.contains("P\t"), "new user word should be provisional");
+
+        let forget = CString::new("神里").unwrap();
+        assert_eq!(coxhup_forget_candidate(session, forget.as_ptr()), 1);
+        let saved = fs::read_to_string(dir.join("user_memory.tsv")).unwrap();
+        assert!(!saved.contains("神里"), "forgotten user memory: {saved:?}");
+        assert_eq!(coxhup_forget_candidate(session, forget.as_ptr()), 0);
 
         coxhup_close(session);
         let _ = fs::remove_dir_all(&dir);

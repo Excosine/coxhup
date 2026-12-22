@@ -198,6 +198,50 @@ bool FileContains(const char* path, const char* needle) {
   return true;
 }
 
+bool FileNotContains(const char* path, const char* needle) {
+  std::ifstream file(path);
+  const std::string text((std::istreambuf_iterator<char>(file)),
+                         std::istreambuf_iterator<char>());
+  if (text.find(needle) != std::string::npos) {
+    std::printf("FAIL: %s still contains %s\n", path, needle);
+    return false;
+  }
+  return true;
+}
+
+bool ForgetHighlighted(RimeProbe* probe, const char* keys, const char* text,
+                       const char* user_memory_path,
+                       std::vector<CandidateView>* candidates) {
+  Type(probe, keys);
+  if (!GetCandidates(probe, candidates)) {
+    return false;
+  }
+  const int index = FindCandidate(*candidates, text);
+  if (index < 0) {
+    std::printf("FAIL: forget target %s not found for %s\n", text, keys);
+    return false;
+  }
+  if (!probe->api->highlight_candidate(probe->session, index)) {
+    RIME_STRUCT(RimeContext, context);
+    bool already_highlighted = false;
+    if (probe->api->get_context(probe->session, &context)) {
+      already_highlighted = context.menu.highlighted_candidate_index == index;
+      probe->api->free_context(&context);
+    }
+    if (!already_highlighted) {
+      std::printf("FAIL: highlight %s\n", text);
+      return false;
+    }
+  }
+  if (!probe->api->simulate_key_sequence(probe->session,
+                                         "{Control+Shift+Delete}")) {
+    std::printf("FAIL: simulate Control+Shift+Delete\n");
+    return false;
+  }
+  probe->api->clear_composition(probe->session);
+  return FileNotContains(user_memory_path, text);
+}
+
 bool PrefixSelect(RimeProbe* probe, const char* keys, const char* first,
                   const char* second, const char* expected_commit) {
   Type(probe, keys);
@@ -303,6 +347,12 @@ int main(int argc, char** argv) {
   if (memory_text.find("你号") == std::string::npos ||
       memory_text.find("\nP\t") == std::string::npos) {
     std::printf("FAIL: user memory did not record provisional 你号\n");
+    ++failures;
+  }
+
+  if (!ForgetHighlighted(&probe, "nihc", "你号", user_memory_path,
+                         &candidates)) {
+    std::printf("FAIL: candidate-window forget shortcut\n");
     ++failures;
   }
 

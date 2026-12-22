@@ -1119,6 +1119,29 @@ impl Decoder {
         out
     }
 
+    /// Delete a candidate's learned memory: user words from both libraries and
+    /// its selection count. Returns whether anything changed.
+    pub fn forget_candidate(&self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let changed = {
+            let mut user = self.user.borrow_mut();
+            let removed_word = user.remove_word(text);
+            let removed_count = user.remove_count(text);
+            removed_word || removed_count
+        };
+        if changed {
+            if let Some(path) = &self.user_path {
+                let user = self.user.borrow();
+                if let Err(e) = user.save(path) {
+                    eprintln!("保存用户记忆失败: {e}");
+                }
+            }
+        }
+        changed
+    }
+
     /// Apply negative feedback for candidates skipped before a selection.
     pub fn learn_rejection(&self, texts: &[String]) {
         if texts.is_empty() {
@@ -1477,6 +1500,40 @@ mod tests {
             "candidates: {:?}",
             texts(&c)
         );
+    }
+
+    #[test]
+    fn forget_candidate_removes_user_word_and_count() {
+        let d = decoder();
+        let record = LearningRecord {
+            input: "lmlm".to_string(),
+            text: "连脸".to_string(),
+            selections: vec![
+                LearningSelection {
+                    text: "连".to_string(),
+                    segments: vec!["连".to_string()],
+                    consumed: 2,
+                    predicted: None,
+                    rank: None,
+                    base: Some("lm".to_string()),
+                },
+                LearningSelection {
+                    text: "脸".to_string(),
+                    segments: vec!["脸".to_string()],
+                    consumed: 2,
+                    predicted: None,
+                    rank: None,
+                    base: Some("lm".to_string()),
+                },
+            ],
+        };
+        d.learn_commit(&record);
+        assert!(d.user_memory().has_word("连脸", "lmlm"));
+        assert!(d.user_memory().count("连脸") > 0.0);
+        assert!(d.forget_candidate("连脸"));
+        assert!(!d.user_memory().has_word("连脸", "lmlm"));
+        assert_eq!(d.user_memory().count("连脸"), 0.0);
+        assert!(!d.forget_candidate("连脸"));
     }
 
     #[test]

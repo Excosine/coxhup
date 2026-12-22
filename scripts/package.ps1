@@ -64,6 +64,10 @@ hidden and coxhup logs a warning. The included weasel.custom.yaml switches
 the candidate window to a horizontal Fluent light skin and enables inline
 preedit so input is shown in the target application.
 
+In the candidate window, highlight a coxhup candidate with Tab or the arrow
+keys, then press Ctrl+Shift+Delete to delete that candidate's user words and
+selection count and refresh the list. Ctrl+Alt+Delete is reserved by Windows.
+
 The package also contains `user_memory.exe` for inspecting or repairing the
 Rust user memory:
 

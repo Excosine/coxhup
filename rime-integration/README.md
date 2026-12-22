@@ -92,6 +92,7 @@ char* coxhup_query(CoxhupSession* session, const char* input, size_t caret);
 void coxhup_learn_commit(CoxhupSession* session, const char* input,
                          const char* text, const char* selections_tsv);
 void coxhup_learn_rejection(CoxhupSession* session, const char* texts_tsv);
+int coxhup_forget_candidate(CoxhupSession* session, const char* text);
 void coxhup_free_string(char* value);
 void coxhup_close(CoxhupSession* session);
 ```
@@ -139,6 +140,10 @@ Rust 侧会：
 
 同一输入段内如果选择排名更低的候选，排名更高但被跳过的候选通过
 `coxhup_learn_rejection` 降低用户计数（每次 0.2，最低 0）。
+
+候选窗中高亮某个 coxhup 候选后按 `Ctrl+Shift+Delete`，Lua 处理器通过
+`coxhup_forget_candidate` 删除该文本的临时/半永久用户词和选择计数，
+保存用户记忆后刷新当前候选。桥接层对应方法为 `bridge.forget(session, text)`。
 
 用户计数达到 2 次后进入高频候选优先，额外获得 `ln(1 + count) * 0.8`
 的排序增益；预测候选被选中时计数权重为 0.5。计数每 90 天衰减一半，

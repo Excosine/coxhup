@@ -18,6 +18,7 @@ typedef struct CoxhupSession CoxhupSession;
  */
 CoxhupSession* coxhup_open(const char* data_dir, const char* user_memory_path);
 void coxhup_close(CoxhupSession* session);
+int coxhup_forget_candidate(CoxhupSession* session, const char* text);
 
 /*
  * Query candidates.  Returns a newly allocated UTF-8 TSV string with records:
