@@ -23,8 +23,11 @@
 ## 临时验证
 
 1. 关闭 Weasel。
-2. 把 Weasel 的用户目录指向本目录（建议通过注册表，避免覆盖日常
-   `%AppData%\Rime`）：
+2. 可直接双击导入 [set-weasel-dev-userdir.reg](set-weasel-dev-userdir.reg)，
+   把用户目录指向 `D:\code\coxhup\coxhup-rime` 并启用 Weasel 日志；
+   仓库路径变化时先编辑该文件中的 `RimeUserDir`。恢复默认使用
+   [clear-weasel-dev-userdir.reg](clear-weasel-dev-userdir.reg)。
+3. 也可以手工设置注册表（避免覆盖日常 `%AppData%\Rime`）：
 
    ```text
    HKCU\Software\Rime\Weasel
@@ -33,13 +36,13 @@
 
    也可以把两个 YAML 和词表复制到 `%AppData%\Rime` 做一次性测试。
 
-3. 部署：
+4. 部署：
 
    ```powershell
    WeaselDeployer.exe /deploy
    ```
 
-4. 在 Weasel 中切换到 `coxhup` 方案，尝试输入：
+5. 在 Weasel 中切换到 `coxhup` 方案，尝试输入：
 
    ```text
    qrli -> 权力 / 权利
