@@ -55,6 +55,9 @@ impl UserMemory {
     pub const DEFAULT_WORD_WEIGHT: f64 = 1_000_000.0;
     /// 临时用户词权重，低于半永久词，避免一次性组合过度抢占。
     pub const DEFAULT_PROVISIONAL_WEIGHT: f64 = 300_000.0;
+    /// 候选选择计数的半衰期（天）。
+    pub const COUNT_HALF_LIFE_DAYS: f64 = 90.0;
+    const COUNT_DECAY_FLOOR: f64 = 0.01;
 
     pub fn count(&self, text: &str) -> f64 {
         self.counts.get(text).copied().unwrap_or(0.0)
@@ -73,6 +76,54 @@ impl UserMemory {
     /// 翻页/跳过等负反馈暂未参与。
     pub fn bump_weighted(&mut self, text: &str, weight: f64) {
         *self.counts.entry(text.to_string()).or_insert(0.0) += weight;
+    }
+
+    /// 按经过天数衰减候选择计数；用户词本身不衰减。
+    pub fn decay_counts(&mut self, days: f64) {
+        if !days.is_finite() || days <= 0.0 {
+            return;
+        }
+        let factor = 0.5f64.powf(days / Self::COUNT_HALF_LIFE_DAYS);
+        let mut expired = Vec::new();
+        for (text, count) in &mut self.counts {
+            *count *= factor;
+            if *count < Self::COUNT_DECAY_FLOOR {
+                expired.push(text.clone());
+            }
+        }
+        for text in expired {
+            self.counts.remove(&text);
+        }
+    }
+
+    /// 手动管理：按文本删除候选选择计数。
+    pub fn remove_count(&mut self, text: &str) -> bool {
+        self.counts.remove(text).is_some()
+    }
+
+    /// 手动管理：按文本删除临时库和半永久库中的用户词。
+    pub fn remove_word(&mut self, text: &str) -> bool {
+        let before = self.words.len() + self.provisional.len();
+        self.words.retain(|word| word.text != text);
+        self.provisional.retain(|word| word.text != text);
+        self.words.len() + self.provisional.len() < before
+    }
+
+    pub fn clear(&mut self) {
+        self.counts.clear();
+        self.words.clear();
+        self.provisional.clear();
+    }
+
+    /// 按计数从高到低列出候选选择计数，供手动管理命令使用。
+    pub fn count_entries(&self) -> Vec<(String, f64)> {
+        let mut entries: Vec<(String, f64)> = self
+            .counts
+            .iter()
+            .map(|(text, count)| (text.clone(), *count))
+            .collect();
+        entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        entries
     }
 
     /// 负反馈：被跳过的候选降低选择计数，但不低于零。
@@ -234,7 +285,16 @@ impl UserMemory {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(TableError::Io(format!("{}: {e}", path.display()))),
         };
-        Self::parse(&text)
+        let mut memory = Self::parse(&text)?;
+        if let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) {
+            if let Ok(elapsed) = modified.elapsed() {
+                let days = elapsed.as_secs_f64() / 86_400.0;
+                if days >= 1.0 {
+                    memory.decay_counts(days);
+                }
+            }
+        }
+        Ok(memory)
     }
 
     pub fn parse(text: &str) -> Result<Self, TableError> {
@@ -417,6 +477,40 @@ mod tests {
         assert_eq!(memory.count("甲"), 0.0);
         memory.penalize("不存在", 1.0);
         assert_eq!(memory.count("不存在"), 0.0);
+    }
+
+    #[test]
+    fn counts_decay_with_a_ninety_day_half_life() {
+        let mut memory = UserMemory::default();
+        memory.bump_weighted("甲", 2.0);
+        memory.decay_counts(90.0);
+        assert!((memory.count("甲") - 1.0).abs() < 1e-9);
+        memory.decay_counts(90.0);
+        assert!((memory.count("甲") - 0.5).abs() < 1e-9);
+        memory.decay_counts(90.0);
+        assert!(memory.count("甲") > 0.0);
+        memory.decay_counts(90.0 * 10.0);
+        assert_eq!(memory.count("甲"), 0.0);
+    }
+
+    #[test]
+    fn manual_memory_management_removes_counts_and_words() {
+        let mut memory = UserMemory::default();
+        memory.bump_weighted("比如", 2.0);
+        memory.add_word("神里", "ufli");
+        memory.record_user_word("连脸", "lmlm", false, 2.0, 8.0);
+        assert_eq!(memory.count_entries(), vec![("比如".to_string(), 2.0)]);
+        assert!(memory.remove_count("比如"));
+        assert!(!memory.remove_count("比如"));
+        assert!(memory.remove_word("神里"));
+        assert!(memory.remove_word("连脸"));
+        assert!(!memory.remove_word("不存在"));
+        assert_eq!(memory.count_entries().len(), 0);
+        memory.bump("残留");
+        memory.clear();
+        assert_eq!(memory.count_entries().len(), 0);
+        assert!(memory.words().is_empty());
+        assert!(memory.provisional_words().is_empty());
     }
 
     #[test]

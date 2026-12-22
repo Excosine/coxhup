@@ -660,6 +660,47 @@ fn user_memory_persists_and_reloads() {
 }
 
 #[test]
+fn user_high_frequency_boost_promotes_selected_word() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let before = decoder.candidates("qrli");
+    let before_rank = before
+        .iter()
+        .position(|candidate| candidate.text == "权力")
+        .expect("权力 before learning");
+    let record = LearningRecord {
+        input: "qrli".to_string(),
+        text: "权力".to_string(),
+        selections: vec![LearningSelection {
+            text: "权力".to_string(),
+            segments: vec!["权力".to_string()],
+            consumed: 4,
+            predicted: None,
+            rank: Some(0),
+            base: Some("qrli".to_string()),
+        }],
+    };
+    for _ in 0..4 {
+        decoder.learn_commit(&record);
+    }
+    let after = decoder.candidates("qrli");
+    let after_rank = after
+        .iter()
+        .position(|candidate| candidate.text == "权力")
+        .expect("权力 after learning");
+    assert!(
+        after_rank < before_rank,
+        "高频选择应提升排序: {before_rank} -> {after_rank}"
+    );
+}
+
+#[test]
 fn user_memory_records_selected_multiword() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut config = DecoderConfig::default();

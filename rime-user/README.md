@@ -78,11 +78,28 @@ WeaselDeployer.exe /deploy
 
 该模型来自 `rimeinn/octagram-data` 的 essay 词级模型（LGPL），仅本地使用，不入库。
 
-## 负反馈
+## 负反馈与用户记忆修复
 
 Lua 适配层会在选择时比较同一输入段内被跳过的候选：如果选中的候选排名更低，
 排名更高的候选会收到 Rust `coxhup_learn_rejection` 负反馈，降低其用户计数。
 用户记忆仍由 Rust 两级库保存。
+
+- 选择计数达到 2 次后进入高频候选优先，排序额外增益；
+- 预测候选被选中时学习权重为 0.5；
+- 候选计数按 90 天半衰期衰减，低于 0.01 时清理；
+- 计数为 0 的条目不再写入文件；
+- 用户词本身不随时间自动删除。
+
+手动管理（修改前先关闭 WeaselServer）：
+
+```powershell
+target\release\user_memory.exe rime-user\user_memory.tsv list
+target\release\user_memory.exe rime-user\user_memory.tsv remove-count 权利
+target\release\user_memory.exe rime-user\user_memory.tsv remove-word 神里
+target\release\user_memory.exe rime-user\user_memory.tsv reset
+```
+
+发布包中也包含 `user_memory.exe`。
 
 ## 打包
 

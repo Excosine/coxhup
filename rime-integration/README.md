@@ -123,6 +123,19 @@ Rust 侧会：
 同一输入段内如果选择排名更低的候选，排名更高但被跳过的候选通过
 `coxhup_learn_rejection` 降低用户计数（每次 0.2，最低 0）。
 
+用户计数达到 2 次后进入高频候选优先，额外获得 `ln(1 + count) * 0.8`
+的排序增益；预测候选被选中时计数权重为 0.5。计数每 90 天衰减一半，
+低于 0.01 时清理。手动管理由 `src/bin/user_memory.rs` 提供：
+
+```powershell
+cargo run --release --bin user_memory -- rime-user\user_memory.tsv list
+cargo run --release --bin user_memory -- rime-user\user_memory.tsv remove-count 权利
+cargo run --release --bin user_memory -- rime-user\user_memory.tsv remove-word 神里
+cargo run --release --bin user_memory -- rime-user\user_memory.tsv reset
+```
+
+修改用户记忆前应关闭 WeaselServer。
+
 ## 真实 Rime 回归测试
 
 ```powershell

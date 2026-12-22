@@ -44,6 +44,10 @@ pub struct DecoderConfig {
     pub prediction_user_weight: f64,
     /// 用户选择计数带来的得分增益系数。
     pub user_boost: f64,
+    /// 用户选择计数达到该值后进入高频候选优先。
+    pub user_high_frequency_threshold: f64,
+    /// 高频候选在原有用户增益之上追加的系数。
+    pub user_high_frequency_boost: f64,
     /// 用户自组词的额外初始增益。
     pub user_word_boost: f64,
     /// 输入超过这个键数后开始自适应降低每状态 beam。
@@ -79,6 +83,8 @@ impl Default for DecoderConfig {
             max_partial_words: 5,
             prediction_user_weight: 0.5,
             user_boost: 0.6,
+            user_high_frequency_threshold: 2.0,
+            user_high_frequency_boost: 0.8,
             user_word_boost: 1.0,
             long_input_threshold: 8,
             long_input_k: 32,
@@ -736,7 +742,15 @@ impl Decoder {
     }
 
     fn user_boost(&self, text: &str) -> f64 {
-        self.user.borrow().boost(text) * self.config.user_boost
+        let user = self.user.borrow();
+        let count = user.count(text);
+        let mut weight = self.config.user_boost;
+        if self.config.user_high_frequency_threshold > 0.0
+            && count >= self.config.user_high_frequency_threshold
+        {
+            weight += self.config.user_high_frequency_boost;
+        }
+        user.boost(text) * weight
     }
 
     fn dynamic_char_score(&self, info: &CharInfo) -> f64 {
@@ -1481,6 +1495,19 @@ mod tests {
             texts(&before),
             texts(&after)
         );
+    }
+
+    #[test]
+    fn high_frequency_counts_get_extra_boost() {
+        let d = decoder();
+        d.user.borrow_mut().bump_weighted("比如", 1.0);
+        let one = d.user_boost("比如");
+        d.user.borrow_mut().bump_weighted("比如", 1.0);
+        let two = d.user_boost("比如");
+        let expected = d.user.borrow().boost("比如")
+            * (d.config.user_boost + d.config.user_high_frequency_boost);
+        assert!(two > one);
+        assert!((two - expected).abs() < 1e-9);
     }
 
     #[test]
