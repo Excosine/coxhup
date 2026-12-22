@@ -240,7 +240,12 @@ impl Decoder {
         // 预测不再只在完整候选为空时启动：最后一个键始终可以尝试当作
         // “下一字半音”，前面的输入 + 这个半音能对上一个词条就给出预测。
         // 例如 ksb(空) + g(格的首键) 会同时给出 空 和 空格(e)。
-        let predictions = self.predictions_for(s, &mut cache);
+        // 单独一个首键走另一套上下文无关的单字预测。
+        let predictions = if s.len() == 1 {
+            self.half_syllable_single_char_predictions(s)
+        } else {
+            self.half_syllable_word_predictions(s, &mut cache)
+        };
 
         // 后半截已经无法解析的前缀回退只服务于预测状态；普通错码不靠前缀
         // 制造“看似可用”的部分候选。
@@ -443,11 +448,10 @@ impl Decoder {
         }
     }
 
-    /// 半音节预测：只输入了一个音码的首键时，直接预测所有以该键开头的常用字。
-    /// 这里刻意不看上下文（前面已经选择了什么），因为出现单独半音节时，
-    /// 用户通常是在打一个与前面不组成词的新字；预测结果与单独输入这个键完全一致，
-    /// 顺序按字频（常用字优先）。
-    fn single_key_predictions(&self, s: &str) -> Vec<PredictionPath> {
+    /// 孤立半音节单字预测：只剩一个音码首键时，直接预测所有以该键开头的常用字。
+    /// 这是上下文无关的（前面已经选择了什么都不影响），预测结果与单独输入这个键
+    /// 完全一致，顺序按字频（常用字优先）。
+    fn half_syllable_single_char_predictions(&self, s: &str) -> Vec<PredictionPath> {
         let Some(&first) = s.as_bytes().first() else {
             return Vec::new();
         };
@@ -492,16 +496,14 @@ impl Decoder {
         out
     }
 
-    /// 补完最后半个音码：先由词表前缀筛出可能的第二键，再补一码复用完整解码。
-    /// 只保留至少两个字的结果，避免一进入首键就出现大量单字预测。
-    fn predictions_for(
+    /// 末尾半音词预测：把最后一键当成下一字的音码首键，先由词表前缀筛出可能的
+    /// 第二键，再补一码复用完整解码。候选必须至少两个字；单独一个首键不进入这里，
+    /// 而走上面的 `half_syllable_single_char_predictions`。
+    fn half_syllable_word_predictions(
         &self,
         s: &str,
         cache: &mut HashMap<String, Vec<CandidatePath>>,
     ) -> Vec<PredictionPath> {
-        if s.len() == 1 {
-            return self.single_key_predictions(s);
-        }
         let mut best: HashMap<String, PredictionPath> = HashMap::new();
         for second in self.prediction_second_keys(s) {
             let mut completed = String::with_capacity(s.len() + 1);
