@@ -3,23 +3,39 @@ use std::path::Path;
 
 use crate::core::{PrefixTree, TableError};
 
-/// 词条：词文本和词频权重。每个字的读音由词表的基础码（`Lexicon::by_base` 的键）决定，
-/// 形码从字表按字查。
-#[derive(Debug, Clone)]
-pub struct WordEntry {
-    pub text: String,
+const COMPACT_MAGIC: &[u8; 4] = b"CXLB";
+const COMPACT_VERSION: u32 = 1;
+
+/// 词表条目的借用视图。文本来自词表的紧凑文本池，不复制。
+#[derive(Debug, Clone, Copy)]
+pub struct WordView<'a> {
+    pub text: &'a str,
     pub weight: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CompactWord {
+    text_offset: u32,
+    text_len: u32,
+    weight: f64,
+}
+
+struct TempWord {
+    text: String,
+    weight: f64,
 }
 
 /// 词表：按基础双拼码（所有字的 2 键双拼拼接）索引的桶。
 ///
-/// 数据文件已经由构建工具按 `(词, 音码)` 去重；这里不再做重复检测。
+/// 词文本、基础码、桶边界、词范围和词频都使用紧凑数组保存；
+/// 前缀树的 terminal 下标直接作为 `word_ranges` 的下标。
 #[derive(Debug, Clone)]
 pub struct Lexicon {
-    by_base: HashMap<String, Vec<WordEntry>>,
-    /// 所有基础码键排序后的副本，也是前缀树 terminal 下标对应的基表。
-    sorted_bases: Vec<String>,
-    /// 只读基础双拼前缀树；不存词频，不展开形码组合。
+    base_blob: Vec<u8>,
+    base_offsets: Vec<u32>,
+    word_ranges: Vec<(u32, u32)>,
+    words: Vec<CompactWord>,
+    text_blob: Vec<u8>,
     tree: PrefixTree,
     max_word_len: usize,
     total_weight: f64,
@@ -37,28 +53,38 @@ impl Lexicon {
         Self::parse_internal(text, true)
     }
 
-    /// 加载词表但不构建前缀树（由外部发布构建的前缀树文件稍后挂载）。
+    /// 加载 TSV 词表并挂载外部前缀树（兼容路径，用于测试和构建）。
     pub fn load_with_tree(path: &Path, tree_path: &Path) -> Result<Self, TableError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| TableError::Io(format!("{}: {e}", path.display())))?;
         let mut lex = Self::parse_internal(&text, false)?;
         let tree = PrefixTree::load(tree_path)?;
-        let expected_hash = PrefixTree::bases_hash(&lex.sorted_bases);
-        if tree.base_count() != lex.sorted_bases.len() || tree.base_hash() != expected_hash {
-            return Err(TableError::Format(format!(
-                "前缀树与词表不配套: 树 base_count={} hash={:016x}，词表 base_count={} hash={:016x}",
-                tree.base_count(),
-                tree.base_hash(),
-                lex.sorted_bases.len(),
-                expected_hash
-            )));
-        }
-        lex.tree = tree;
+        lex.attach_tree(tree)?;
+        Ok(lex)
+    }
+
+    /// 加载发布用的紧凑词表，并挂载前缀树。
+    pub fn load_compact_with_tree(path: &Path, tree_path: &Path) -> Result<Self, TableError> {
+        let bytes =
+            std::fs::read(path).map_err(|e| TableError::Io(format!("{}: {e}", path.display())))?;
+        let mut lex = Self::parse_compact(&bytes)?;
+        let tree = PrefixTree::load(tree_path)?;
+        lex.attach_tree(tree)?;
+        Ok(lex)
+    }
+
+    /// 加载紧凑词表并自行构建前缀树（无外部树文件时使用）。
+    pub fn load_compact(path: &Path) -> Result<Self, TableError> {
+        let bytes =
+            std::fs::read(path).map_err(|e| TableError::Io(format!("{}: {e}", path.display())))?;
+        let mut lex = Self::parse_compact(&bytes)?;
+        let bases: Vec<String> = lex.base_strings().map(str::to_string).collect();
+        lex.tree = PrefixTree::build(&bases);
         Ok(lex)
     }
 
     fn parse_internal(text: &str, build_tree: bool) -> Result<Self, TableError> {
-        let mut by_base: HashMap<String, Vec<WordEntry>> = HashMap::new();
+        let mut by_base: HashMap<String, Vec<TempWord>> = HashMap::new();
         let mut total_weight = 0.0f64;
         let mut len = 0usize;
         let mut max_word_len = 0usize;
@@ -118,7 +144,7 @@ impl Lexicon {
             }
             total_weight += weight;
             len += 1;
-            by_base.entry(base).or_default().push(WordEntry {
+            by_base.entry(base).or_default().push(TempWord {
                 text: text_col.to_string(),
                 weight,
             });
@@ -127,15 +153,38 @@ impl Lexicon {
         if len == 0 {
             return Err(TableError::Empty);
         }
-        for bucket in by_base.values_mut() {
+        let mut sorted_bases: Vec<String> = by_base.keys().cloned().collect();
+        sorted_bases.sort();
+        let mut base_blob = Vec::new();
+        let mut base_offsets = Vec::with_capacity(sorted_bases.len() + 1);
+        base_offsets.push(0);
+        let mut word_ranges = Vec::with_capacity(sorted_bases.len());
+        let mut words = Vec::with_capacity(len);
+        let mut text_blob = Vec::new();
+
+        for base in &sorted_bases {
+            base_blob.extend_from_slice(base.as_bytes());
+            base_offsets.push(compact_u32(base_blob.len(), "基础码文本过大")?);
+            let mut bucket = by_base.remove(base).unwrap_or_default();
             bucket.sort_by(|a, b| {
                 b.weight
                     .total_cmp(&a.weight)
                     .then_with(|| a.text.cmp(&b.text))
             });
+            let start = compact_u32(words.len(), "词条数量过大")?;
+            for entry in bucket {
+                let text_offset = compact_u32(text_blob.len(), "词文本过大")?;
+                text_blob.extend_from_slice(entry.text.as_bytes());
+                let text_len = compact_u32(entry.text.len(), "单词文本过长")?;
+                words.push(CompactWord {
+                    text_offset,
+                    text_len,
+                    weight: entry.weight,
+                });
+            }
+            word_ranges.push((start, compact_u32(words.len(), "词条数量过大")?));
         }
-        let mut sorted_bases: Vec<String> = by_base.keys().cloned().collect();
-        sorted_bases.sort();
+
         let tree = if build_tree {
             PrefixTree::build(&sorted_bases)
         } else {
@@ -143,8 +192,11 @@ impl Lexicon {
             PrefixTree::build(&[])
         };
         Ok(Self {
-            by_base,
-            sorted_bases,
+            base_blob,
+            base_offsets,
+            word_ranges,
+            words,
+            text_blob,
             tree,
             max_word_len,
             total_weight,
@@ -152,25 +204,153 @@ impl Lexicon {
         })
     }
 
-    pub fn words_for_base(&self, base: &str) -> &[WordEntry] {
-        // 基础树是完整基础码的结构权威；它通过 terminal 给出排序基础码下标，
-        // 再映射到词桶。树不合法时不会凭 HashMap 凭空虚造词条。
+    fn parse_compact(bytes: &[u8]) -> Result<Self, TableError> {
+        if bytes.len() < 44 || !bytes.starts_with(COMPACT_MAGIC) {
+            return Err(TableError::Format("不是 coxhup 紧凑词表".to_string()));
+        }
+        let mut cursor = 4usize;
+        let version = take_u32(bytes, &mut cursor)?;
+        if version != COMPACT_VERSION {
+            return Err(TableError::Format(format!("不支持紧凑词表版本: {version}")));
+        }
+        let base_count = take_u32(bytes, &mut cursor)? as usize;
+        let word_count = take_u32(bytes, &mut cursor)? as usize;
+        let max_word_len = take_u32(bytes, &mut cursor)? as usize;
+        let total_weight = take_f64(bytes, &mut cursor)?;
+        let stored_hash = take_u64(bytes, &mut cursor)?;
+        let base_blob_len = take_u32(bytes, &mut cursor)? as usize;
+        let text_blob_len = take_u32(bytes, &mut cursor)? as usize;
+
+        let mut base_offsets = Vec::with_capacity(base_count.saturating_add(1));
+        for _ in 0..=base_count {
+            base_offsets.push(take_u32(bytes, &mut cursor)?);
+        }
+        let mut word_ranges = Vec::with_capacity(base_count);
+        for _ in 0..base_count {
+            let start = take_u32(bytes, &mut cursor)?;
+            let end = take_u32(bytes, &mut cursor)?;
+            word_ranges.push((start, end));
+        }
+        let mut words = Vec::with_capacity(word_count);
+        for _ in 0..word_count {
+            let text_offset = take_u32(bytes, &mut cursor)?;
+            let text_len = take_u32(bytes, &mut cursor)?;
+            let weight = take_f64(bytes, &mut cursor)?;
+            words.push(CompactWord {
+                text_offset,
+                text_len,
+                weight,
+            });
+        }
+        let base_blob = take_bytes(bytes, &mut cursor, base_blob_len)?.to_vec();
+        let text_blob = take_bytes(bytes, &mut cursor, text_blob_len)?.to_vec();
+        if cursor != bytes.len() {
+            return Err(TableError::Format("紧凑词表尾部有多余数据".to_string()));
+        }
+        if base_offsets.first().copied() != Some(0)
+            || base_offsets.last().copied() != Some(base_blob.len() as u32)
+        {
+            return Err(TableError::Format("紧凑词表基础码边界错误".to_string()));
+        }
+        for window in base_offsets.windows(2) {
+            if window[0] > window[1] || window[1] as usize > base_blob.len() {
+                return Err(TableError::Format("紧凑词表基础码边界越界".to_string()));
+            }
+        }
+        for (start, end) in &word_ranges {
+            if start > end || *end as usize > words.len() {
+                return Err(TableError::Format("紧凑词表词范围越界".to_string()));
+            }
+        }
+        for word in &words {
+            let start = word.text_offset as usize;
+            let end = start
+                .checked_add(word.text_len as usize)
+                .ok_or_else(|| TableError::Format("紧凑词表文本偏移溢出".to_string()))?;
+            if end > text_blob.len() {
+                return Err(TableError::Format("紧凑词表文本越界".to_string()));
+            }
+        }
+        let lex = Self {
+            base_blob,
+            base_offsets,
+            word_ranges,
+            words,
+            text_blob,
+            tree: PrefixTree::build(&[]),
+            max_word_len,
+            total_weight,
+            len: word_count,
+        };
+        let hash = lex.base_hash();
+        if hash != stored_hash {
+            return Err(TableError::Format("紧凑词表基础码校验失败".to_string()));
+        }
+        Ok(lex)
+    }
+
+    fn attach_tree(&mut self, tree: PrefixTree) -> Result<(), TableError> {
+        let expected_hash = self.base_hash();
+        if tree.base_count() != self.base_offsets.len().saturating_sub(1)
+            || tree.base_hash() != expected_hash
+        {
+            return Err(TableError::Format(format!(
+                "前缀树与词表不配套: 树 base_count={} hash={:016x}，词表 base_count={} hash={:016x}",
+                tree.base_count(),
+                tree.base_hash(),
+                self.base_offsets.len().saturating_sub(1),
+                expected_hash
+            )));
+        }
+        self.tree = tree;
+        Ok(())
+    }
+
+    fn base_at(&self, idx: usize) -> Option<&str> {
+        let start = *self.base_offsets.get(idx)? as usize;
+        let end = *self.base_offsets.get(idx + 1)? as usize;
+        std::str::from_utf8(self.base_blob.get(start..end)?).ok()
+    }
+
+    fn base_strings(&self) -> impl Iterator<Item = &str> + '_ {
+        (0..self.base_offsets.len().saturating_sub(1)).filter_map(|idx| self.base_at(idx))
+    }
+
+    fn base_hash(&self) -> u64 {
+        PrefixTree::bases_hash_iter(self.base_strings())
+    }
+
+    fn text_at(&self, word: &CompactWord) -> Option<&str> {
+        let start = word.text_offset as usize;
+        let end = start.checked_add(word.text_len as usize)?;
+        std::str::from_utf8(self.text_blob.get(start..end)?).ok()
+    }
+
+    pub fn words_for_base(&self, base: &str) -> Vec<WordView<'_>> {
         let Some(idx) = self.tree.terminal_for_base(base) else {
-            return &[];
+            return Vec::new();
         };
-        let Some(key) = self.sorted_bases.get(idx as usize) else {
-            return &[];
+        let Some(&(start, end)) = self.word_ranges.get(idx as usize) else {
+            return Vec::new();
         };
-        self.by_base.get(key).map(Vec::as_slice).unwrap_or(&[])
+        let mut out = Vec::with_capacity(end.saturating_sub(start) as usize);
+        for word in &self.words[start as usize..end as usize] {
+            if let Some(text) = self.text_at(word) {
+                out.push(WordView {
+                    text,
+                    weight: word.weight,
+                });
+            }
+        }
+        out
     }
 
     /// 返回所有以 `prefix` 开头的基础码键（排序序）。由前缀树遍历得到终结点。
-    /// 用于预测时只查看真实词表中可能存在的前缀，而不是逐个补第二键后完整解码。
     pub fn bases_with_prefix(&self, prefix: &str) -> Vec<&str> {
         self.tree
             .terminal_indexes_with_prefix(prefix)
             .into_iter()
-            .filter_map(|idx| self.sorted_bases.get(idx as usize).map(String::as_str))
+            .filter_map(|idx| self.base_at(idx as usize))
             .collect()
     }
 
@@ -195,9 +375,43 @@ impl Lexicon {
         self.tree.save(path)
     }
 
-    /// 所有基础码（排序序）。用于构建/校验。
-    pub fn bases(&self) -> &[String] {
-        &self.sorted_bases
+    /// 写入发布用的紧凑词表文件。
+    pub fn save_compact(&self, path: &Path) -> Result<(), TableError> {
+        let mut out = Vec::new();
+        out.extend_from_slice(COMPACT_MAGIC);
+        push_u32(&mut out, COMPACT_VERSION);
+        push_u32(
+            &mut out,
+            compact_u32(self.base_offsets.len() - 1, "基础码数量过大")?,
+        );
+        push_u32(&mut out, compact_u32(self.words.len(), "词条数量过大")?);
+        push_u32(&mut out, compact_u32(self.max_word_len, "词长过大")?);
+        out.extend_from_slice(&self.total_weight.to_le_bytes());
+        out.extend_from_slice(&self.base_hash().to_le_bytes());
+        push_u32(
+            &mut out,
+            compact_u32(self.base_blob.len(), "基础码文本过大")?,
+        );
+        push_u32(&mut out, compact_u32(self.text_blob.len(), "词文本过大")?);
+        for offset in &self.base_offsets {
+            push_u32(&mut out, *offset);
+        }
+        for (start, end) in &self.word_ranges {
+            push_u32(&mut out, *start);
+            push_u32(&mut out, *end);
+        }
+        for word in &self.words {
+            push_u32(&mut out, word.text_offset);
+            push_u32(&mut out, word.text_len);
+            out.extend_from_slice(&word.weight.to_le_bytes());
+        }
+        out.extend_from_slice(&self.base_blob);
+        out.extend_from_slice(&self.text_blob);
+        std::fs::write(path, out).map_err(|e| TableError::Io(format!("{}: {e}", path.display())))
+    }
+
+    pub fn bases(&self) -> Vec<&str> {
+        self.base_strings().collect()
     }
 
     pub fn len(&self) -> usize {
@@ -211,6 +425,40 @@ impl Lexicon {
     pub fn total_weight(&self) -> f64 {
         self.total_weight
     }
+}
+
+fn compact_u32(value: usize, message: &str) -> Result<u32, TableError> {
+    u32::try_from(value).map_err(|_| TableError::Format(message.to_string()))
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn take_bytes<'a>(bytes: &'a [u8], cursor: &mut usize, len: usize) -> Result<&'a [u8], TableError> {
+    let end = cursor
+        .checked_add(len)
+        .ok_or_else(|| TableError::Format("紧凑词表越界".to_string()))?;
+    let slice = bytes
+        .get(*cursor..end)
+        .ok_or_else(|| TableError::Format("紧凑词表截断".to_string()))?;
+    *cursor = end;
+    Ok(slice)
+}
+
+fn take_u32(bytes: &[u8], cursor: &mut usize) -> Result<u32, TableError> {
+    let slice = take_bytes(bytes, cursor, 4)?;
+    Ok(u32::from_le_bytes(slice.try_into().unwrap()))
+}
+
+fn take_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, TableError> {
+    let slice = take_bytes(bytes, cursor, 8)?;
+    Ok(u64::from_le_bytes(slice.try_into().unwrap()))
+}
+
+fn take_f64(bytes: &[u8], cursor: &mut usize) -> Result<f64, TableError> {
+    let slice = take_bytes(bytes, cursor, 8)?;
+    Ok(f64::from_le_bytes(slice.try_into().unwrap()))
 }
 
 #[cfg(test)]
@@ -248,6 +496,25 @@ mod tests {
         assert_eq!(loaded.words_for_base("biru")[0].text, "比如");
         assert_eq!(loaded.bases_with_prefix("bir"), vec!["biru"]);
         let _ = std::fs::remove_file(tsv);
+        let _ = std::fs::remove_file(tree);
+    }
+
+    #[test]
+    fn compact_artifact_round_trip() {
+        let text = "比如\tbi ru\t500\n俾谁\tbi uw\t10\n比我\tbi wo\t20\n";
+        let lex = Lexicon::parse(text).unwrap();
+        let dir = std::env::temp_dir();
+        let stem = format!("coxhup-lex-compact-{}", std::process::id());
+        let compact = dir.join(format!("{stem}.cxlb"));
+        let tree = dir.join(format!("{stem}.tree"));
+        lex.save_compact(&compact).unwrap();
+        lex.save_tree(&tree).unwrap();
+        let loaded = Lexicon::load_compact_with_tree(&compact, &tree).unwrap();
+        assert_eq!(loaded.bases(), lex.bases());
+        assert_eq!(loaded.words_for_base("biru")[0].text, "比如");
+        assert_eq!(loaded.words_for_base("biru")[0].weight, 500.0);
+        assert_eq!(loaded.bases_with_prefix("bi"), vec!["biru", "biuw", "biwo"]);
+        let _ = std::fs::remove_file(compact);
         let _ = std::fs::remove_file(tree);
     }
 

@@ -6,6 +6,7 @@ const DEFAULT_LIMIT: usize = 20;
 const DEFAULT_TABLE: &str = "data/base_table.tsv";
 const DEFAULT_CHAR_FREQ: &str = "data/char_freq.tsv";
 const DEFAULT_LEXICON: &str = "data/word_lexicon.tsv";
+const DEFAULT_COMPACT: &str = "data/lexicon.bin";
 const DEFAULT_TREE: &str = "data/prefix_tree.bin";
 const DEFAULT_USER: &str = "data/user_memory.tsv";
 
@@ -143,14 +144,28 @@ fn main() {
     } else {
         None
     };
-    let decoder = match Decoder::load_with_index(
-        &opts.table,
-        &opts.char_freq,
-        &opts.lexicon,
-        tree_path,
-        Some(opts.user.as_path()),
-        coxhup::DecoderConfig::default(),
-    ) {
+    let compact_path = std::path::PathBuf::from(DEFAULT_COMPACT);
+    let loaded =
+        if opts.lexicon == std::path::PathBuf::from(DEFAULT_LEXICON) && compact_path.exists() {
+            Decoder::load_with_compact(
+                &opts.table,
+                &opts.char_freq,
+                &compact_path,
+                tree_path,
+                Some(opts.user.as_path()),
+                coxhup::DecoderConfig::default(),
+            )
+        } else {
+            Decoder::load_with_index(
+                &opts.table,
+                &opts.char_freq,
+                &opts.lexicon,
+                tree_path,
+                Some(opts.user.as_path()),
+                coxhup::DecoderConfig::default(),
+            )
+        };
+    let decoder = match loaded {
         Ok(d) => d,
         Err(e) => {
             eprintln!(

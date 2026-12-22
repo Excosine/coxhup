@@ -213,6 +213,33 @@ impl Decoder {
         ))
     }
 
+    /// 发布加载入口：使用紧凑词表 `lexicon.bin`，可选挂载前缀树。
+    pub fn load_with_compact(
+        base_table: &Path,
+        char_freq: &Path,
+        lexicon_bin: &Path,
+        tree_path: Option<&Path>,
+        user_path: Option<&Path>,
+        config: DecoderConfig,
+    ) -> Result<Self, TableError> {
+        let chars = CharTable::load(base_table, char_freq)?;
+        let lexicon = match tree_path {
+            Some(path) => Lexicon::load_compact_with_tree(lexicon_bin, path)?,
+            None => Lexicon::load_compact(lexicon_bin)?,
+        };
+        let user = match user_path {
+            Some(path) => UserMemory::load(path)?,
+            None => UserMemory::default(),
+        };
+        Ok(Self::from_parts_with_user(
+            chars,
+            lexicon,
+            config,
+            user,
+            user_path.map(Path::to_path_buf),
+        ))
+    }
+
     pub fn from_parts(chars: CharTable, lexicon: Lexicon, config: DecoderConfig) -> Self {
         Self::from_parts_with_user(chars, lexicon, config, UserMemory::default(), None)
     }
@@ -762,7 +789,7 @@ impl Decoder {
         let words = self.lexicon.words_for_base(base);
         let take = words.len().min(self.config.max_words_per_base);
         for word in &words[..take] {
-            choices.push((word.text.clone(), word.weight, false));
+            choices.push((word.text.to_string(), word.weight, false));
         }
         let user = self.user.borrow();
         for word in user

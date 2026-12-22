@@ -29,6 +29,13 @@ pub struct PrefixTree {
 
 impl PrefixTree {
     pub fn bases_hash(bases: &[String]) -> u64 {
+        Self::bases_hash_iter(bases.iter().map(String::as_str))
+    }
+
+    pub fn bases_hash_iter<'a, I>(bases: I) -> u64
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
         let mut hash = 0xcbf29ce484222325u64;
         for base in bases {
             for &b in base.as_bytes() {
