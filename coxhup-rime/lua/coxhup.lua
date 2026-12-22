@@ -1,0 +1,262 @@
+-- coxhup Lua translator bridge for Rime's built-in librime-lua.
+-- The native module exposes the Rust coxhup C ABI; this script adapts candidate
+-- records to Rime Candidate objects and records commit selections.
+--
+-- Rime may construct the Lua translator more than once.  The Rust decoder is
+-- expensive to load (large lexicon + prefix tree), so the session and the
+-- context connections are cached at Lua-module scope and reused.
+
+local state = {
+  key = nil,
+  bridge = nil,
+  session = nil,
+  context = nil,
+  select_connection = nil,
+  commit_connection = nil,
+  history_size = 0,
+  meta = {},
+  last_selected = nil,
+}
+
+local function load_bridge(path)
+  local loader, err = package.loadlib(path, "luaopen_coxhup_bridge")
+  if not loader then
+    return nil, err
+  end
+  local ok, module = pcall(loader)
+  if not ok or type(module) ~= "table" then
+    return nil, tostring(module)
+  end
+  return module
+end
+
+local function candidate_key(input, start, end_pos, text)
+  return tostring(input) .. "\0" .. tostring(start) .. ":" ..
+      tostring(end_pos) .. ":" .. tostring(text)
+end
+
+local function find_chain(entries, full_input, input_len, committed, last_key)
+  local by_start = {}
+  for _, entry in ipairs(entries) do
+    if entry.input == full_input and entry.start < entry.end_pos and
+        entry.end_pos <= input_len then
+      by_start[entry.start] = by_start[entry.start] or {}
+      table.insert(by_start[entry.start], entry)
+    end
+  end
+
+  local function dfs(pos, offset, limit, target)
+    if pos == limit then
+      if offset == #target then
+        return {}
+      end
+      return nil
+    end
+    local list = by_start[pos]
+    if not list then
+      return nil
+    end
+    for _, entry in ipairs(list) do
+      if entry.end_pos <= limit then
+        local segment = target:sub(offset + 1, offset + #entry.text)
+        if segment == entry.text then
+          local rest = dfs(entry.end_pos, offset + #entry.text, limit, target)
+          if rest then
+            table.insert(rest, 1, entry)
+            return rest
+          end
+        end
+      end
+    end
+    return nil
+  end
+
+  if last_key then
+    local last = nil
+    for _, entry in ipairs(entries) do
+      if entry.key == last_key then
+        last = entry
+        break
+      end
+    end
+    if last and last.input == full_input and last.end_pos == input_len and
+        #last.text <= #committed then
+      local prefix_len = #committed - #last.text
+      if committed:sub(prefix_len + 1) == last.text then
+        local prefix = committed:sub(1, prefix_len)
+        local chain = dfs(0, 0, last.start, prefix)
+        if chain then
+          table.insert(chain, last)
+          return chain
+        end
+      end
+    end
+  end
+
+  for _, entry in ipairs(entries) do
+    if entry.input == full_input and entry.start == 0 and
+        entry.end_pos == input_len and entry.text == committed then
+      return {entry}
+    end
+  end
+  return dfs(0, 0, input_len, committed)
+end
+
+local function learn_commit(ctx)
+  local full_input = ctx.input or ""
+  local history = ctx.commit_history
+  local history_size = history and history.size or 0
+  if history_size > (state.history_size or 0) and history then
+    local record = history:back()
+    if record and record.type == "coxhup" and full_input ~= "" then
+      local entries = {}
+      for _, meta in pairs(state.meta or {}) do
+        table.insert(entries, meta)
+      end
+      local chain = find_chain(entries, full_input, #full_input,
+        record.text, state.last_selected)
+      if chain then
+        local committed = {}
+        local selections = {}
+        for _, entry in ipairs(chain) do
+          table.insert(committed, entry.text)
+          table.insert(selections, table.concat({
+            entry.text,
+            table.concat(entry.segments, "|"),
+            tostring(entry.consumed),
+            entry.predicted or "",
+            tostring(entry.rank or 0),
+            entry.base or "",
+          }, "\t"))
+        end
+        state.bridge.learn(state.session, full_input,
+          table.concat(committed), table.concat(selections, "\n"))
+      end
+    end
+    state.history_size = history_size
+  end
+  state.meta = {}
+  state.last_selected = nil
+end
+
+local function init(env)
+  local config = env.engine.schema.config
+  local bridge_path = config:get_string("coxhup/bridge")
+  local data_dir = config:get_string("coxhup/data_dir")
+  local rust_dll = config:get_string("coxhup/rust_dll")
+  if not bridge_path or not data_dir or not rust_dll then
+    if log and log.error then
+      log.error("coxhup: missing coxhup/bridge, coxhup/data_dir or coxhup/rust_dll")
+    end
+    return
+  end
+  local user_memory = config:get_string("coxhup/user_memory")
+  local key = table.concat({
+    bridge_path, data_dir, rust_dll, user_memory or "",
+  }, "\0")
+  if state.key ~= key then
+    if state.bridge and state.session then
+      state.bridge.close(state.session)
+    end
+    local module, err = load_bridge(bridge_path)
+    if not module then
+      if log and log.error then
+        log.error("coxhup: failed to load bridge: " .. tostring(err))
+      end
+      return
+    end
+    local session, open_err = module.open(data_dir, user_memory, rust_dll)
+    if not session then
+      if log and log.error then
+        log.error("coxhup: failed to open decoder: " .. tostring(open_err))
+      end
+      return
+    end
+    state.key = key
+    state.bridge = module
+    state.session = session
+  end
+
+  local context = env.engine.context
+  if context and state.context ~= context then
+    if state.select_connection then
+      state.select_connection:disconnect()
+    end
+    if state.commit_connection then
+      state.commit_connection:disconnect()
+    end
+    state.context = context
+    state.history_size = context.commit_history.size
+    state.meta = {}
+    state.last_selected = nil
+    state.select_connection = context.select_notifier:connect(
+      function(ctx)
+        local selected = ctx:get_selected_candidate()
+        if not selected then
+          return
+        end
+        local full_input = ctx.input or ""
+        local key_name =
+            candidate_key(full_input, selected.start, selected._end, selected.text)
+        if state.meta[key_name] then
+          state.last_selected = key_name
+        end
+      end)
+    state.commit_connection = context.commit_notifier:connect(
+      function(ctx)
+        if state.session then
+          learn_commit(ctx)
+        end
+      end)
+  end
+end
+
+local function translate(input, seg, env)
+  if not state.bridge or not state.session or input == "" then
+    return
+  end
+  local caret = #input
+  local context = env.engine and env.engine.context
+  if context then
+    local global_caret = context.caret_pos
+    if global_caret and global_caret >= seg.start and
+        global_caret <= seg.start + #input then
+      caret = global_caret - seg.start
+    end
+  end
+  local rows = state.bridge.query(state.session, input, caret)
+  if not rows then
+    return
+  end
+  local full_input = context and context.input or input
+  for _, row in ipairs(rows) do
+    local consumed = row.consumed
+    if consumed > #input then
+      consumed = #input
+    end
+    local comment = row.hint ~= "" and ("(" .. row.hint .. ")") or ""
+    local start_pos = seg.start
+    local end_pos = seg.start + consumed
+    local key = candidate_key(full_input, start_pos, end_pos, row.text)
+    state.meta[key] = {
+      key = key,
+      input = full_input,
+      start = start_pos,
+      end_pos = end_pos,
+      text = row.text,
+      segments = row.segments,
+      consumed = consumed,
+      predicted = row.predicted,
+      rank = row.rank,
+      base = row.base,
+    }
+    yield(Candidate("coxhup", start_pos, end_pos, row.text, comment))
+  end
+end
+
+local function fini(env)
+  -- Keep the Rust session alive: Rime may construct this translator again.
+  -- Sessions are replaced in init() when the configured paths change.
+end
+
+return { init = init, func = translate, fini = fini }

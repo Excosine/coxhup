@@ -2,7 +2,24 @@
 
 ## 目标
 
-把 coxhup 的 Rust 候选核心作为 Rime/Weasel 的 custom translator 接入，先只做“查询候选”的最小闭环，不迁移现有音形语义到 Lua/YAML。
+把 coxhup 的 Rust 候选核心作为 Rime/Weasel 的 translator 接入，先只做“查询候选”和“上屏学习”的最小闭环，不把音形语义迁移到 Lua/YAML。
+
+## 实际 Windows 接入结果
+
+当前 Weasel 0.18.0 / librime 1.18.0 上采用 **内置 lua_translator + Lua C 模块**：
+
+```text
+Rime lua_translator@coxhup_translator
+  └─ coxhup-rime/lua/coxhup.lua
+       └─ coxhup-rime/lua/coxhup_bridge.dll（MSVC 编译，加载 Rust DLL）
+            └─ coxhup-rime/lua/coxhup.dll
+```
+
+- 不需要重编 Weasel 或 librime；
+- 已通过 Rime 引擎探针验证候选查询、前缀选择、提示和上屏学习；
+- Lua 侧缓存 Rust session，避免每次构造 translator 都加载大词表；
+- 开发环境使用的 Lua 头文件来自 `lua/lua` v5.4.7；Lua import library 从当前 `rime.dll` 导出生成；
+- C++ `coxhup_translator` 路线仍保留，用于未来非 Windows、静态构建或直接编入 librime。
 
 ## 分工
 
@@ -67,7 +84,9 @@ text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base <LF>
 
 ## 已知限制
 
-- 上屏回写已通过 C++ commit notifier 接到 `coxhup_learn_commit`，但尚未在真实 Weasel 中验证；
-- Windows 上 upstream librime 的 DLL 外部插件加载仍有 TODO，需要自定义 Weasel 构建或后续静态接入；
-- 还没有在真实 Weasel 中加载该插件；
-- 占位 `coxhup-rime/coxhup.schema.yaml` 保留 `table_translator`，插件 schema 只作为模板。
+- Lua 路线的查询和上屏学习已经验证；C++ 路线的 commit notifier 仍作为后续插件方案保留；
+- Lua 路线依赖 Weasel 内置的 `lua_translator`/Lua 5.4，并需要随平台发布 `coxhup_bridge.dll`；
+- Lua 首次打开 Rust 会话会加载词表和前缀树，当前约数百毫秒，之后复用 session；
+- C++ translator 在 Windows 上的外部 DLL 动态加载仍有 TODO，需要自定义 Weasel 构建或后续静态接入；
+- 占位 `table_translator` 方案已移除，当前 `coxhup-rime` 使用 Lua 路线；
+- 当前 schema 使用开发机绝对路径，发布 recipe 前需要改为安装目录或相对路径。

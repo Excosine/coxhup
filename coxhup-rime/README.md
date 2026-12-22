@@ -1,66 +1,87 @@
-# coxhup-rime：Rime 开发用户目录骨架
+# coxhup-rime：Weasel 开发用户目录
 
-这个目录是一个**隔离的 Rime 用户数据目录骨架**，不是 `rime-cli` 的 recipe 清单；
-等 coxhup 的 Rime 插件跑通后，再把同一批文件组织成 recipe 即可。
+这个目录是当前 **Weasel/Rime 实机接入目录**，不再是占位 table_translator 方案。
 
-当前用于尽早跑通：
+当前链路：
 
-- Rime 部署；
-- Weasel 候选界面；
-- schema、词表和插件加载链路；
-- 后续 coxhup 自定义 translator/filter 的接入位置。
+```text
+Weasel
+  └─ Rime 内置 lua_translator@coxhup_translator
+       └─ rime.lua: coxhup_translator = require("coxhup")
+            └─ lua/coxhup.lua（Lua 适配层）
+                 └─ lua/coxhup_bridge.dll（Lua C 模块）
+                      └─ lua/coxhup.dll（Rust 核心）
+```
 
-它不是最终的小鹤音形方案。当前为了能立即部署，`coxhup.schema.yaml` 使用 Rime
-内置的 `table_translator`，词表只包含 [coxhup.dict.yaml](coxhup.dict.yaml) 里的少量
-基础双拼码样例。
+因此当前 Windows/Weasel 使用不需要重新编译 Weasel 或 librime。
 
 ## 当前文件
 
 - `default.custom.yaml`：启用 `coxhup` schema，默认每页 5 个候选；
-- `coxhup.schema.yaml`：开发用 schema，使用 `express_editor`、`navigator` 等 Rime 组件；
-- `coxhup.dict.yaml`：占位样例词表，使用小鹤双拼基础码，**不等于正式数据**。
+- `coxhup.schema.yaml`：使用 `lua_translator@coxhup_translator`；
+- `rime.lua`：导入 `coxhup` Lua 模块；
+- `lua/coxhup.lua`：Rime candidate / 光标 / 选择学习的 Lua 适配层；
+- `lua/coxhup_bridge.dll`：需要构建，不入库；
+- `lua/coxhup.dll`：Rust 核心 cdylib，需要构建，不入库；
+- `user_memory.tsv`：Rust 用户记忆，运行时生成，不入库。
 
-## 临时验证
+## 构建和部署
 
-1. 关闭 Weasel。
-2. 可直接双击导入 [set-weasel-dev-userdir.reg](set-weasel-dev-userdir.reg)，
-   把用户目录指向 `D:\code\coxhup\coxhup-rime` 并启用 Weasel 日志；
-   仓库路径变化时先编辑该文件中的 `RimeUserDir`。恢复默认使用
-   [clear-weasel-dev-userdir.reg](clear-weasel-dev-userdir.reg)。
-3. 也可以手工设置注册表（避免覆盖日常 `%AppData%\Rime`）：
+在仓库根目录：
 
-   ```text
-   HKCU\Software\Rime\Weasel
-     RimeUserDir = D:\code\coxhup\coxhup-rime
-   ```
+```powershell
+cargo build --release
+```
 
-   也可以把两个 YAML 和词表复制到 `%AppData%\Rime` 做一次性测试。
+然后按 [rime-coxhup README](../rime-coxhup/README.md) 的 Lua 桥接步骤构建
+`coxhup_bridge.dll`，并复制：
 
-4. 部署：
+```text
+target\release\coxhup.dll      -> coxhup-rime\lua\coxhup.dll
+target\coxhup_bridge.dll       -> coxhup-rime\lua\coxhup_bridge.dll
+```
 
-   ```powershell
-   WeaselDeployer.exe /deploy
-   ```
+当前 `coxhup.schema.yaml` 使用开发机绝对路径：
 
-5. 在 Weasel 中切换到 `coxhup` 方案，尝试输入：
+```text
+D:/code/coxhup/coxhup-rime/lua/coxhup_bridge.dll
+D:/code/coxhup/coxhup-rime/lua/coxhup.dll
+D:/code/coxhup/data
+D:/code/coxhup/coxhup-rime/user_memory.tsv
+```
 
-   ```text
-   qrli -> 权力 / 权利
-   ksge -> 空格
-   uzvuddtu -> 守株待兔
-   ```
+移动仓库或发布 recipe 时必须同步修改这些路径。
 
-这些样例只验证 Rime 部署和候选界面；我们的可选形码、逐字提示、半音节预测、
-两级用户库和句子软剪枝不会由这个临时 `table_translator` 提供。
+部署：
 
-## 后续替换点
+```powershell
+WeaselDeployer.exe /deploy
+```
 
-真正的方案应把 `coxhup.schema.yaml` 的 `translators`/`filters` 换成 coxhup 自己的
-Rime translator/filter（Rust 核心通过 C ABI 或 C++ 插件桥接），并移除占位词表。
-届时 `default.custom.yaml`、用户目录隔离和部署/日志流程仍可复用。
+## 开发用户目录
 
-插件桥接骨架已放在仓库的 [rime-coxhup](../rime-coxhup/README.md)，其中包含
-Rust C ABI、`coxhup_translator` C++ 组件、schema 模板和 Windows 加载限制说明。
+Weasel 可通过注册表指向本目录：
 
-开发日志在 `%TEMP%\rime.weasel`；可在 `HKCU\Software\Rime\Weasel` 设置
-`LogLevel`（DWORD，非零启用）。
+```text
+HKCU\Software\Rime\Weasel
+  RimeUserDir = D:\code\coxhup\coxhup-rime
+```
+
+可直接导入 [set-weasel-dev-userdir.reg](set-weasel-dev-userdir.reg)，恢复默认使用
+[clear-weasel-dev-userdir.reg](clear-weasel-dev-userdir.reg)。
+
+## 验证样例
+
+```text
+ni      -> 你 / 尼 / 呢 ...
+nihc    -> 你好 / 拟好 / 你 ...
+qrli    -> 权利 / 权力 ...
+ksge    -> 空格 / 空 ...
+uzvuddtu -> 守株待兔 / 守住 ...
+qrml    -> 权利 / 权力 ...（半音节预测）
+```
+
+括号中的形码提示来自 Rust 核心；前缀候选的 `consumed` 会映射到 Rime 的
+`Candidate.end`。上屏事件通过 Lua 选择/提交回调写回 `user_memory.tsv`。
+
+开发日志在 `%TEMP%\rime.weasel`；`HKCU\Software\Rime\Weasel\LogLevel` 非零启用。

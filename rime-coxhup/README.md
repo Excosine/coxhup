@@ -1,31 +1,48 @@
-# rime-coxhup：coxhup 的 Rime translator 桥接骨架
+# rime-coxhup：coxhup 的 Rime 桥接
 
-这里是最小 Rime 插件桥接，不是完整 Rime 输入法。
+这里包含两条桥接路线：
 
-当前已经打通的链路：
+1. **当前 Windows/Weasel 实机接入：Lua 桥接**（已经编译、部署并验证）
+
+```text
+Rime/Weasel 内置 lua_translator
+  └─ coxhup-rime/lua/coxhup.lua
+       └─ coxhup-rime/lua/coxhup_bridge.dll（Lua C 模块）
+            └─ coxhup-rime/lua/coxhup.dll（Rust C ABI）
+```
+
+这条路线不需要重编 Weasel 或 librime。Weasel 0.18.0 的 `rime.dll` 自带
+Lua 5.4 和 `lua_translator`，已经通过 Rime 引擎探针验证了候选查询和上屏学习。
+
+2. **C++ translator 路线**（保留给后续非 Windows、自定义 librime 构建或正式静态接入）
 
 ```text
 Rust coxhup 核心
   └─ src/ffi.rs：C ABI
        ├─ coxhup_open(data_dir, user_memory_path)
        ├─ coxhup_query(session, input, caret) -> TSV
+       ├─ coxhup_learn_commit(session, input, text, selections_tsv)
        ├─ coxhup_free_string
        └─ coxhup_close
 
 rime-coxhup C++ translator
   └─ coxhup_translator.cc
        └─ Query(input, segment) -> FifoTranslation
-            ├─ SimpleCandidate::end = consumed
-            └─ comment = "(hint)"
+            ├─ CoxhupCandidate::end = consumed
+            ├─ comment = "(hint)"
+            └─ commit notifier -> learn_commit
 ```
 
 ## 当前文件
 
 - `include/coxhup.h`：Rust C ABI 头文件；
-- `src/coxhup_translator.cc`：Rime `coxhup_translator` 组件，模块名 `coxhup`；
+- `lua/coxhup_bridge.cc`：Lua C 模块，动态加载 Rust `coxhup.dll`；
+- `src/coxhup_translator.cc`：C++ Rime `coxhup_translator` 组件；
 - `schema/coxhup-plugin.schema.yaml`：未来使用 `coxhup_translator@coxhup` 的 schema 模板；
 - `test/ffi_smoke.cc`：不依赖 Rime 的 Windows DLL 冒烟测试；
-- `CMakeLists.txt`：插件构建入口。
+- `CMakeLists.txt`：C++ 插件构建入口；
+- `../coxhup-rime/lua/coxhup.lua`：当前实际使用的 Lua translator 适配层；
+- `../coxhup-rime/rime.lua`：把 `coxhup` 模块挂到 `coxhup_translator`。
 
 ## Rust 产物
 
@@ -51,7 +68,7 @@ g++ -std=c++17 -I rime-coxhup/include rime-coxhup/test/ffi_smoke.cc -o target/ff
 target\ffi_smoke.exe target\release\coxhup.dll data
 ```
 
-它应该输出 `bi` 的候选 TSV，例如 `比\tb\t2\t`。
+它应该输出 `bi` 的候选 TSV，例如 `比\tb\t2\t\t比\tbi`。
 
 ## 构建 Rime 插件
 
@@ -72,14 +89,32 @@ cmake --build build-rime-coxhup --config Release
 
 `RIME_INCLUDE_DIR` 是包含 `rime/` 和 `rime_api.h` 的 `librime/src`；`RIME_LIBRARY` 是对应的 librime 链接库/import library。
 
-### Windows/Weasel 的重要限制
+### Windows/Weasel 的当前结论
 
-当前 upstream librime 的外部插件加载器在 Windows 上仍有 TODO，不能假设把 `rime-coxhup.dll` 丢进目录就会被 Weasel 自动加载。实际验证有两条路：
+C++ translator 的外部 DLL 动态加载在 Windows 上仍有 TODO；因此 C++ 路线仍然需要自定义 Weasel/librime 构建或静态接入。
 
-1. 做一个 **自定义 Weasel/librime 构建**，把 `coxhup_translator.cc` 和 Rust 库静态/直接编入；
-2. 先把插件在 Linux/macOS 的 librime external plugin 环境验证，再处理 Windows 的静态接入。
+但当前实际使用的 **Lua 桥接路线不需要重编 Weasel/librime**：它使用 Weasel 0.18.0 内置的 `lua_translator`，通过 `coxhup_bridge.dll` 调用 Rust 核心。`coxhup-rime/coxhup.schema.yaml` 已经切换到这条路线。
 
-所以在插件进入 Weasel 之前，`coxhup-rime/coxhup.schema.yaml` 仍保留占位的 `table_translator`，不自动切换到这个插件。
+Lua 桥接的构建方式：
+
+1. 准备 Lua 5.4 头文件（本次开发使用 `upstream/lua`，由 `lua/lua` v5.4.7 克隆）；
+2. 从当前 `rime.dll` 生成 Lua import library（本次生成 `target/rime_lua.lib`）；
+3. 用 MSVC x64 编译：
+
+```powershell
+cl /nologo /std:c++17 /EHsc /utf-8 /LD `
+  /I upstream\lua /I rime-coxhup\include `
+  rime-coxhup\lua\coxhup_bridge.cc `
+  /Fe:coxhup-rime\lua\coxhup_bridge.dll `
+  /link target\rime_lua.lib
+```
+
+4. 把 `cargo build --release` 生成的 `coxhup.dll` 放到 `coxhup-rime/lua/`；
+5. 部署 `WeaselDeployer.exe /deploy`。
+
+`rime.lua` 中通过 `coxhup_translator = require("coxhup")` 导入，
+`coxhup.schema.yaml` 使用 `lua_translator@coxhup_translator`，并将 `coxhup/bridge`、
+`coxhup/rust_dll`、`coxhup/data_dir`、`coxhup/user_memory` 指向实际路径。
 
 ## 插件配置
 
