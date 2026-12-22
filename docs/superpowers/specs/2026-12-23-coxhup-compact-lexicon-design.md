@@ -39,7 +39,9 @@ struct Lexicon {
 - 不再保存 `sorted_bases` 字符串副本；
 - 词文本和基础码各只保留一个字节块；
 - 词条通过 `word_ranges[terminal_index]` 访问；
-- 前缀树仍使用现有 `prefix_tree.bin`。
+- 发布加载默认不再读取 `prefix_tree.bin`，精确查找、前缀查找和长度检查
+  改为在有序基础码上二分/扫描；
+- `prefix_tree.bin` 仍由构建工具生成，供 TSV 回退路径和测试使用。
 
 查询 API 调整：
 
@@ -66,8 +68,8 @@ data/prefix_tree.bin
 
 产品加载顺序：
 
-1. 优先加载 `lexicon.bin` + `prefix_tree.bin`；
-2. 没有 `lexicon.bin` 时回退加载 `word_lexicon.tsv`，保持兼容。
+1. 优先加载 `lexicon.bin`，不加载前缀树；
+2. 没有 `lexicon.bin` 时回退加载 `word_lexicon.tsv` 和 `prefix_tree.bin`，保持兼容。
 
 Rust 核心、FFI 和测试仍可通过 TSV 加载小夹具。
 
@@ -86,4 +88,4 @@ Rust 核心、FFI 和测试仍可通过 TSV 加载小夹具。
 - 实测加载后的 Rust 核心内存明显下降；
 - 重新部署并重新生成包。
 
-实测 Rust 核心常驻内存从约 270MB 降到约 80MB。
+实测 Rust 核心常驻内存从约 270MB 降到约 78MB，移除运行时前缀树后进一步降到约 43MB。

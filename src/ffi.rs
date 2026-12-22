@@ -60,11 +60,12 @@ pub extern "C" fn coxhup_open(
     }
     let compact = data_dir.join("lexicon.bin");
     let loaded = if compact.exists() {
+        // 紧凑词表使用有序基础码二分查找，发布路径不再加载 37MB 前缀树。
         Decoder::load_with_compact(
             &data_dir.join("base_table.tsv"),
             &data_dir.join("char_freq.tsv"),
             &compact,
-            tree,
+            None,
             Some(user_path.as_path()),
             config,
         )

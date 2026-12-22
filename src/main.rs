@@ -151,7 +151,7 @@ fn main() {
                 &opts.table,
                 &opts.char_freq,
                 &compact_path,
-                tree_path,
+                None,
                 Some(opts.user.as_path()),
                 coxhup::DecoderConfig::default(),
             )

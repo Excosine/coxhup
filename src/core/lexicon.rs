@@ -36,7 +36,8 @@ pub struct Lexicon {
     word_ranges: Vec<(u32, u32)>,
     words: Vec<CompactWord>,
     text_blob: Vec<u8>,
-    tree: PrefixTree,
+    /// 发布加载时可以为空；查询会回退到有序基础码的二分查找。
+    tree: Option<PrefixTree>,
     max_word_len: usize,
     total_weight: f64,
     len: usize,
@@ -73,14 +74,11 @@ impl Lexicon {
         Ok(lex)
     }
 
-    /// 加载紧凑词表并自行构建前缀树（无外部树文件时使用）。
+    /// 加载紧凑词表，不构建前缀树；查询使用有序基础码二分查找。
     pub fn load_compact(path: &Path) -> Result<Self, TableError> {
         let bytes =
             std::fs::read(path).map_err(|e| TableError::Io(format!("{}: {e}", path.display())))?;
-        let mut lex = Self::parse_compact(&bytes)?;
-        let bases: Vec<String> = lex.base_strings().map(str::to_string).collect();
-        lex.tree = PrefixTree::build(&bases);
-        Ok(lex)
+        Self::parse_compact(&bytes)
     }
 
     fn parse_internal(text: &str, build_tree: bool) -> Result<Self, TableError> {
@@ -186,10 +184,9 @@ impl Lexicon {
         }
 
         let tree = if build_tree {
-            PrefixTree::build(&sorted_bases)
+            Some(PrefixTree::build(&sorted_bases))
         } else {
-            // 占位；load_with_tree 会立即用文件中的树替换。
-            PrefixTree::build(&[])
+            None
         };
         Ok(Self {
             base_blob,
@@ -277,7 +274,7 @@ impl Lexicon {
             word_ranges,
             words,
             text_blob,
-            tree: PrefixTree::build(&[]),
+            tree: None,
             max_word_len,
             total_weight,
             len: word_count,
@@ -302,7 +299,7 @@ impl Lexicon {
                 expected_hash
             )));
         }
-        self.tree = tree;
+        self.tree = Some(tree);
         Ok(())
     }
 
@@ -320,6 +317,48 @@ impl Lexicon {
         PrefixTree::bases_hash_iter(self.base_strings())
     }
 
+    fn base_index(&self, base: &str) -> Option<usize> {
+        let count = self.base_offsets.len().saturating_sub(1);
+        let (mut lo, mut hi) = (0usize, count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.base_at(mid).unwrap_or("").cmp(base) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
+    }
+
+    fn lower_bound(&self, prefix: &str) -> usize {
+        let count = self.base_offsets.len().saturating_sub(1);
+        let (mut lo, mut hi) = (0usize, count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.base_at(mid).unwrap_or("") < prefix {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    fn prefix_range(&self, prefix: &str) -> (usize, usize) {
+        let count = self.base_offsets.len().saturating_sub(1);
+        let start = self.lower_bound(prefix);
+        let mut end = start;
+        while end < count
+            && self
+                .base_at(end)
+                .is_some_and(|base| base.starts_with(prefix))
+        {
+            end += 1;
+        }
+        (start, end)
+    }
+
     fn text_at(&self, word: &CompactWord) -> Option<&str> {
         let start = word.text_offset as usize;
         let end = start.checked_add(word.text_len as usize)?;
@@ -327,8 +366,15 @@ impl Lexicon {
     }
 
     pub fn words_for_base(&self, base: &str) -> Vec<WordView<'_>> {
-        let Some(idx) = self.tree.terminal_for_base(base) else {
-            return Vec::new();
+        let idx = match &self.tree {
+            Some(tree) => match tree.terminal_for_base(base) {
+                Some(idx) => idx,
+                None => return Vec::new(),
+            },
+            None => match self.base_index(base) {
+                Some(idx) => idx as u32,
+                None => return Vec::new(),
+            },
         };
         let Some(&(start, end)) = self.word_ranges.get(idx as usize) else {
             return Vec::new();
@@ -347,32 +393,55 @@ impl Lexicon {
 
     /// 返回所有以 `prefix` 开头的基础码键（排序序）。由前缀树遍历得到终结点。
     pub fn bases_with_prefix(&self, prefix: &str) -> Vec<&str> {
-        self.tree
-            .terminal_indexes_with_prefix(prefix)
-            .into_iter()
-            .filter_map(|idx| self.base_at(idx as usize))
-            .collect()
+        if let Some(tree) = &self.tree {
+            return tree
+                .terminal_indexes_with_prefix(prefix)
+                .into_iter()
+                .filter_map(|idx| self.base_at(idx as usize))
+                .collect();
+        }
+        let (start, end) = self.prefix_range(prefix);
+        (start..end).filter_map(|idx| self.base_at(idx)).collect()
     }
 
     pub fn has_base_prefix(&self, prefix: &str) -> bool {
-        self.tree.has_prefix(prefix)
+        if let Some(tree) = &self.tree {
+            return tree.has_prefix(prefix);
+        }
+        let (start, end) = self.prefix_range(prefix);
+        start < end
     }
 
     /// 是否存在某个完整基础码以 `prefix` 开头且总长度为 `total_len`。
     pub fn has_base_of_length_with_prefix(&self, prefix: &str, total_len: usize) -> bool {
-        self.tree.has_terminal_at_depth(prefix, total_len)
+        if let Some(tree) = &self.tree {
+            return tree.has_terminal_at_depth(prefix, total_len);
+        }
+        if total_len < prefix.len() {
+            return false;
+        }
+        let (start, end) = self.prefix_range(prefix);
+        (start..end).any(|idx| {
+            self.base_offsets
+                .get(idx + 1)
+                .zip(self.base_offsets.get(idx))
+                .is_some_and(|(end, start)| (*end - *start) as usize == total_len)
+        })
     }
 
     pub fn max_word_len(&self) -> usize {
         self.max_word_len
     }
 
-    pub fn tree(&self) -> &PrefixTree {
-        &self.tree
+    pub fn tree(&self) -> Option<&PrefixTree> {
+        self.tree.as_ref()
     }
 
     pub fn save_tree(&self, path: &Path) -> Result<(), TableError> {
-        self.tree.save(path)
+        self.tree
+            .as_ref()
+            .ok_or_else(|| TableError::Format("当前词表未持有前缀树".to_string()))?
+            .save(path)
     }
 
     /// 写入发布用的紧凑词表文件。
@@ -514,6 +583,16 @@ mod tests {
         assert_eq!(loaded.words_for_base("biru")[0].text, "比如");
         assert_eq!(loaded.words_for_base("biru")[0].weight, 500.0);
         assert_eq!(loaded.bases_with_prefix("bi"), vec!["biru", "biuw", "biwo"]);
+        let no_tree = Lexicon::load_compact(&compact).unwrap();
+        assert_eq!(no_tree.words_for_base("biru")[0].text, "比如");
+        assert_eq!(
+            no_tree.bases_with_prefix("bi"),
+            vec!["biru", "biuw", "biwo"]
+        );
+        assert!(no_tree.has_base_prefix("bir"));
+        assert!(!no_tree.has_base_prefix("zzz"));
+        assert!(no_tree.has_base_of_length_with_prefix("bi", 4));
+        assert!(!no_tree.has_base_of_length_with_prefix("bi", 6));
         let _ = std::fs::remove_file(compact);
         let _ = std::fs::remove_file(tree);
     }

@@ -58,12 +58,13 @@ fn main() {
         eprintln!("写入紧凑词表失败: {e}");
         std::process::exit(1);
     }
+    let tree = lexicon.tree().expect("TSV load builds a prefix tree");
     println!(
         "已生成 {} 和 {}：{} 个基础码，{} 个节点，hash={:016x}",
         out_path.display(),
         compact_out.display(),
         lexicon.bases().len(),
-        lexicon.tree().node_count_for_debug(),
-        lexicon.tree().base_hash()
+        tree.node_count_for_debug(),
+        tree.base_hash()
     );
 }
