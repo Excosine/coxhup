@@ -1,12 +1,12 @@
 param(
-  [string]$OutDir = 'target\coxhup-rime-package',
+  [string]$OutDir = 'target\rime-user-package',
   [string]$LmModel = 'data\lm.gram'
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $package = Join-Path $repo $OutDir
-$userDir = Join-Path $package 'coxhup-rime'
+$userDir = Join-Path $package 'rime-user'
 
 if (Test-Path $package) {
   Remove-Item -LiteralPath $package -Recurse -Force
@@ -19,12 +19,12 @@ $bridgeDll = Join-Path $repo 'target\coxhup_bridge.dll'
 if (-not (Test-Path $rustDll)) { throw "missing $rustDll; run cargo build --release" }
 if (-not (Test-Path $bridgeDll)) { throw "missing $bridgeDll; build the Lua bridge first" }
 
-Copy-Item (Join-Path $repo 'coxhup-rime\default.custom.yaml') $userDir -Force
-Copy-Item (Join-Path $repo 'coxhup-rime\weasel.custom.yaml') $userDir -Force
-Copy-Item (Join-Path $repo 'coxhup-rime\rime.lua') $userDir -Force
-Copy-Item (Join-Path $repo 'rime-coxhup\tools\Install-RimePackage.ps1') $userDir -Force
-Copy-Item (Join-Path $repo 'coxhup-rime\lua\coxhup.lua') (Join-Path $userDir 'lua') -Force
-Copy-Item (Join-Path $repo 'rime-coxhup\schema\coxhup-package.schema.yaml') `
+Copy-Item (Join-Path $repo 'rime-user\default.custom.yaml') $userDir -Force
+Copy-Item (Join-Path $repo 'rime-user\weasel.custom.yaml') $userDir -Force
+Copy-Item (Join-Path $repo 'rime-user\rime.lua') $userDir -Force
+Copy-Item (Join-Path $repo 'rime-integration\tools\Install-RimePackage.ps1') $userDir -Force
+Copy-Item (Join-Path $repo 'rime-user\lua\coxhup.lua') (Join-Path $userDir 'lua') -Force
+Copy-Item (Join-Path $repo 'rime-integration\schema\coxhup-package.schema.yaml') `
   (Join-Path $userDir 'coxhup.schema.yaml') -Force
 Copy-Item $rustDll (Join-Path $userDir 'lua') -Force
 Copy-Item $bridgeDll (Join-Path $userDir 'lua') -Force
@@ -68,7 +68,7 @@ Install with:
 The installer backs up conflicting default/weasel customization files.
 '@ | Set-Content (Join-Path $userDir 'README.md') -Encoding UTF8
 
-$zip = Join-Path $package 'coxhup-rime.zip'
+$zip = Join-Path $package 'rime-user.zip'
 if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path (Join-Path $userDir '*') -DestinationPath $zip -Force
 

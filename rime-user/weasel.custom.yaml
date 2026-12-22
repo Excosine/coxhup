@@ -1,0 +1,48 @@
+patch:
+  style/color_scheme: coxhup_fluent
+  style/horizontal: true
+  style/inline_preedit: true
+  style/preedit_type: composition
+  style/font_face: "Microsoft YaHei UI"
+  style/label_font_face: "Segoe UI"
+  style/comment_font_face: "Microsoft YaHei UI"
+  style/font_point: 16
+  style/label_font_point: 12
+  style/comment_font_point: 12
+  style/label_format: "%s"
+  style/comment_format: "  %s"
+  style/display_tray_icon: false
+  style/layout/align_type: center
+  style/layout/min_width: 0
+  style/layout/max_width: 900
+  style/layout/border_width: 1
+  style/layout/margin_x: 12
+  style/layout/margin_y: 8
+  style/layout/spacing: 10
+  style/layout/candidate_spacing: 18
+  style/layout/hilite_spacing: 5
+  style/layout/hilite_padding: 6
+  style/layout/corner_radius: 8
+  style/layout/round_corner: 6
+  style/layout/shadow_radius: 12
+  style/layout/shadow_offset_x: 0
+  style/layout/shadow_offset_y: 3
+
+  preset_color_schemes/coxhup_fluent:
+    name: "Fluent Light"
+    author: "coxhup"
+    # Weasel's default color format is ABGR; use explicit ARGB for clarity.
+    color_format: argb
+    back_color: 0xFFFFFFFF
+    border_color: 0xFFE5E5E5
+    shadow_color: 0x22000000
+    text_color: 0xFF1B1B1B
+    candidate_text_color: 0xFF1B1B1B
+    comment_text_color: 0xFF666666
+    label_color: 0xFF5C5C5C
+    hilited_text_color: 0xFF1B1B1B
+    hilited_back_color: 0xFFFFFFFF
+    hilited_candidate_text_color: 0xFF1B1B1B
+    hilited_candidate_back_color: 0xFFE5F1FB
+    hilited_comment_text_color: 0xFF4A4A4A
+    hilited_label_color: 0xFF005FB8

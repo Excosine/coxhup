@@ -1,7 +1,7 @@
 Windows Registry Editor Version 5.00
 
-; Point Weasel at the coxhup-rime development user directory.
+; Point Weasel at the rime-user development user directory.
 ; Edit RimeUserDir below if this repository moves.
 [HKEY_CURRENT_USER\Software\Rime\Weasel]
-"RimeUserDir"="D:\\code\\coxhup\\coxhup-rime"
+"RimeUserDir"="D:\\code\\coxhup\\rime-user"
 "LogLevel"=dword:00000001

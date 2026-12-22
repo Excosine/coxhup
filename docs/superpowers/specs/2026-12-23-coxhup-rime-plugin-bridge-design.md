@@ -10,9 +10,9 @@
 
 ```text
 Rime lua_translator@coxhup_translator
-  └─ coxhup-rime/lua/coxhup.lua
-       └─ coxhup-rime/lua/coxhup_bridge.dll（MSVC 编译，加载 Rust DLL）
-            └─ coxhup-rime/lua/coxhup.dll
+  └─ rime-user/lua/coxhup.lua
+       └─ rime-user/lua/coxhup_bridge.dll（MSVC 编译，加载 Rust DLL）
+            └─ rime-user/lua/coxhup.dll
 ```
 
 - 不需要重编 Weasel 或 librime；
@@ -27,7 +27,7 @@ Rime lua_translator@coxhup_translator
 Rime/Weasel
   引擎、按键、组合、光标、分页、候选 UI、上屏
         ↓ lua_translator
-coxhup-rime/lua/coxhup.lua
+rime-user/lua/coxhup.lua
   读取 schema 配置；调用 Lua C 模块和 C ABI
         ↓
 Rust coxhup 核心
@@ -61,7 +61,7 @@ text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base <LF>
 
 ## Lua translator
 
-- Lua translator 模块：`coxhup-rime/lua/coxhup.lua`；
+- Lua translator 模块：`rime-user/lua/coxhup.lua`；
 - 原生模块：`coxhup_bridge.dll`，动态加载 `coxhup.dll`；
 - schema 使用 `lua_translator@coxhup_translator`，配置段为 `coxhup`；
 - 每条 TSV 记录构造 Rime `Candidate`：
@@ -78,8 +78,8 @@ text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base <LF>
 ## 测试
 
 - Rust 单元测试验证 C ABI 打开、查询、释放和关闭；
-- Windows 冒烟程序 `rime-coxhup/test/ffi_smoke.cc` 用 `LoadLibrary` 验证 DLL 导出；
-- `rime-coxhup/tools/rime_regression.cc` 使用真实 Weasel `rime.dll` 和 Lua 桥做回归。
+- Windows 冒烟程序 `rime-integration/test/ffi_smoke.cc` 用 `LoadLibrary` 验证 DLL 导出；
+- `rime-integration/tools/rime_regression.cc` 使用真实 Weasel `rime.dll` 和 Lua 桥做回归。
 
 ## 语言模型接入
 
@@ -113,6 +113,6 @@ double-array，不依赖 Rime 的内部 Grammar 对象：
 - Lua 路线依赖 Weasel 内置的 `lua_translator`/Lua 5.4，并需要随平台发布 `coxhup_bridge.dll`；
 - Lua 首次打开 Rust 会话会加载词表和前缀树，当前约数百毫秒，之后复用 session；
 - 早期 C++ translator 方案已移除；
-- 开发用 `coxhup-rime/coxhup.schema.yaml` 使用绝对路径，发布包使用
+- 开发用 `rime-user/coxhup.schema.yaml` 使用绝对路径，发布包使用
   `coxhup-package.schema.yaml` 的相对路径；
 - 负反馈当前是选择排名推断，不是显式翻页/删除事件。

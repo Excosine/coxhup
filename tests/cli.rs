@@ -69,26 +69,26 @@ fn single_char_lists_and_narrowing() {
     // bib：8 个完整单字候选之后，末键 b 也作为半音节给出词预测。
     assert!(out.contains(" 1. 比  (b)"), "output:\n{out}");
     assert!(out.contains(" 9. 必备  (w)"), "output:\n{out}");
-    assert!(out.contains("共 46 个候选"), "output:\n{out}");
+    assert!(out.contains("共 99 个候选"), "output:\n{out}");
 
     // bibb：完整单字候选之后，也有半音节预测。
     assert!(out.contains(" 1. 比\n"), "output:\n{out}");
     assert!(out.contains(" 2. 毙\n"), "output:\n{out}");
     assert!(out.contains(" 5. 比比  (i)"), "output:\n{out}");
-    assert!(out.contains("共 16 个候选"), "output:\n{out}");
+    assert!(out.contains("共 72 个候选"), "output:\n{out}");
 
     // bir：完整单字之后，r 也可以视为下一字半音，预测 比如(u)。
     assert!(out.contains(" 1. 俾  (u)"), "output:\n{out}");
     assert!(out.contains(" 2. 佖  (b)"), "output:\n{out}");
     assert!(out.contains(" 3. 比如  (u)"), "output:\n{out}");
-    assert!(out.contains("共 28 个候选"), "output:\n{out}");
+    assert!(out.contains("共 85 个候选"), "output:\n{out}");
 
     // biru：两字词“比如”排在单字“俾”之前；之后附带前缀候选（bi 的单字）
     assert!(out.contains(" 1. 比如  (n)"), "output:\n{out}");
     assert!(out.contains(" 2. 俾\n"), "output:\n{out}");
     assert!(out.contains(" 3. 必入  (p)"), "output:\n{out}");
     assert!(out.contains(" 4. 比\n"), "output:\n{out}");
-    assert!(out.contains("共 13 个候选"), "output:\n{out}");
+    assert!(out.contains("共 71 个候选"), "output:\n{out}");
 }
 
 #[test]
@@ -99,7 +99,10 @@ fn word_segmentation_with_prefix_candidates() {
     assert!(out.contains(" 1. 连绵  (s)"), "output:\n{out}");
     assert!(out.contains(" 2. 脸面  (a)"), "output:\n{out}");
     assert!(out.contains(" 3. 连\n"), "output:\n{out}");
-    assert!(out.contains("共 12 个候选\n"), "output:\n{out}");
+    assert!(
+        out.contains("共 31 个候选（显示前 20 个）"),
+        "output:\n{out}"
+    );
 
     // 中间形码（首字 z）、末字形码（s / sj）都接受；
     // 完整候选的提示统一为下一个有效键。
@@ -113,18 +116,21 @@ fn five_key_input_is_not_rejected_by_frontend() {
     let out = run_cli("bibib\n", &[]);
     assert!(out.contains(" 1. 比比  (b)"), "output:\n{out}");
     assert!(out.contains(" 2. 比\n"), "output:\n{out}");
-    assert!(out.contains("共 15 个候选\n"), "output:\n{out}");
+    assert!(
+        out.contains("共 74 个候选（显示前 20 个）"),
+        "output:\n{out}"
+    );
 }
 
 #[test]
 fn multi_word_candidates() {
-    let out = run_cli("birubiru\n", &[]);
+    let out = run_cli("birubiru\n", &["--limit", "100"]);
     // 没有用户高权重时，2+2 等句子模式候选默认被软剪枝；
     // 前缀候选仍然保留，供用户分两次选择。
     assert!(!out.contains("比如比如"), "output:\n{out}");
-    assert!(out.contains("11. 比如\n"), "output:\n{out}");
-    assert!(out.contains("12. 必入\n"), "output:\n{out}");
-    assert!(out.contains("共 12 个候选"), "output:\n{out}");
+    assert!(out.contains("比如"), "output:\n{out}");
+    assert!(out.contains("必入"), "output:\n{out}");
+    assert!(out.contains("共 71 个候选\n"), "output:\n{out}");
 }
 
 #[test]
@@ -136,14 +142,17 @@ fn prefix_candidates_allow_two_step_composition() {
         "output:\n{out}"
     );
     assert!(
-        out.contains("共 33 个候选（显示前 20 个）"),
+        out.contains("共 63 个候选（显示前 20 个）"),
         "output:\n{out}"
     );
     assert!(
         out.contains(" 1. 神力  (v)\n 2. 身历  (i)\n 3. 神\n 4. 深\n 5. 身\n 6. 甚\n"),
         "output:\n{out}"
     );
-    assert!(out.contains("共 12 个候选\n"), "output:\n{out}");
+    assert!(
+        out.contains("共 42 个候选（显示前 20 个）"),
+        "output:\n{out}"
+    );
 }
 
 #[test]
@@ -154,7 +163,7 @@ fn half_typed_pinyin_prediction() {
         "output:\n{out}"
     );
     assert!(
-        out.contains("共 38 个候选（显示前 20 个）"),
+        out.contains("共 54 个候选（显示前 20 个）"),
         "output:\n{out}"
     );
     assert!(
@@ -163,7 +172,10 @@ fn half_typed_pinyin_prediction() {
         ),
         "output:\n{out}"
     );
-    assert!(out.contains("共 14 个候选"), "output:\n{out}");
+    assert!(
+        out.contains("共 31 个候选（显示前 20 个）"),
+        "output:\n{out}"
+    );
     // 单独一个首键现在是半音节预测：给出常用字顺序的单字预测。
     assert!(out.contains(" 1. 请  (k)"), "output:\n{out}");
     assert!(
@@ -285,8 +297,13 @@ fn multi_marker_and_unified_hints() {
         "output:\n{out}"
     );
     assert_eq!(
-        out.matches("共 12 个候选（显示前 10 个）").count(),
+        out.matches("共 29 个候选（显示前 10 个）").count(),
         2,
+        "output:\n{out}"
+    );
+    assert_eq!(
+        out.matches("共 31 个候选（显示前 10 个）").count(),
+        1,
         "output:\n{out}"
     );
 }

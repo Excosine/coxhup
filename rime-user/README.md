@@ -1,4 +1,4 @@
-# coxhup-rime：Weasel 开发用户目录
+# rime-user：Weasel 开发用户目录
 
 这个目录是当前 **Weasel/Rime 实机接入目录**，不再是占位 table_translator 方案。
 
@@ -17,7 +17,7 @@ Weasel
 
 ## 当前文件
 
-- `default.custom.yaml`：启用 `coxhup` schema，默认每页 5 个候选；
+- `default.custom.yaml`：启用 `coxhup` schema，默认每页 7 个候选；
 - `weasel.custom.yaml`：Fluent 浅色横向候选栏、圆角和轻阴影，启用 `inline_preedit`；
 - `coxhup.schema.yaml`：使用 `lua_translator@coxhup_translator`；
 - `rime.lua`：导入 `coxhup` Lua 模块；
@@ -34,21 +34,21 @@ Weasel
 cargo build --release
 ```
 
-然后按 [rime-coxhup README](../rime-coxhup/README.md) 的 Lua 桥接步骤构建
+然后按 [rime-integration README](../rime-integration/README.md) 的 Lua 桥接步骤构建
 `coxhup_bridge.dll`，并复制：
 
 ```text
-target\release\coxhup.dll      -> coxhup-rime\lua\coxhup.dll
-target\coxhup_bridge.dll       -> coxhup-rime\lua\coxhup_bridge.dll
+target\release\coxhup.dll      -> rime-user\lua\coxhup.dll
+target\coxhup_bridge.dll       -> rime-user\lua\coxhup_bridge.dll
 ```
 
 当前 `coxhup.schema.yaml` 使用开发机绝对路径：
 
 ```text
-D:/code/coxhup/coxhup-rime/lua/coxhup_bridge.dll
-D:/code/coxhup/coxhup-rime/lua/coxhup.dll
+D:/code/coxhup/rime-user/lua/coxhup_bridge.dll
+D:/code/coxhup/rime-user/lua/coxhup.dll
 D:/code/coxhup/data
-D:/code/coxhup/coxhup-rime/user_memory.tsv
+D:/code/coxhup/rime-user/user_memory.tsv
 ```
 
 移动仓库或发布 recipe 时必须同步修改这些路径。
@@ -90,7 +90,7 @@ Lua 适配层会在选择时比较同一输入段内被跳过的候选：如果�
 .\scripts\package.ps1
 ```
 
-会生成 `target\coxhup-rime-package\coxhup-rime` 和同名 zip：
+会生成 `target\rime-user-package\rime-user` 和同名 zip：
 包含相对路径 schema、Fluent 主题、Lua 适配层、两个 DLL、数据、可选 LM 模型和
 `Install-RimePackage.ps1`。目标目录可整体作为 Rime 用户目录使用。
 
@@ -107,7 +107,7 @@ Weasel 可通过注册表指向本目录：
 
 ```text
 HKCU\Software\Rime\Weasel
-  RimeUserDir = D:\code\coxhup\coxhup-rime
+  RimeUserDir = D:\code\coxhup\rime-user
 ```
 
 可直接导入 [set-weasel-dev-userdir.reg](set-weasel-dev-userdir.reg)，恢复默认使用

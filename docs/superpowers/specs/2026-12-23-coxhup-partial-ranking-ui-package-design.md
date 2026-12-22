@@ -28,10 +28,9 @@ LM 不用于预测，不扩大预测范围。
 - 只包含 `consumed < 当前输入长度` 的 token；
 - 同时包含单字和词 token；
 - 同一文本的多个解析长度取最长 `consumed`；
-- 按单字和词分组，分别限制数量：
+- 按单字和词分组；单字全部保留，作为最后兜底，首词限制为 5 个：
 
 ```rust
-max_partial_chars = 10
 max_partial_words = 5
 ```
 
@@ -93,12 +92,14 @@ max_partial_words = 5
 
 ## 4. Weasel Fluent 横向界面
 
-新增并纳入版本控制的 `coxhup-rime/weasel.custom.yaml`：
+新增并纳入版本控制的 `rime-user/weasel.custom.yaml`：
 
+- `menu/page_size: 7`；
 - `style/horizontal: true`；
 - `style/inline_preedit: true`；
 - `style/preedit_type: composition`；
 - 自定义 `coxhup_fluent` 浅色配色：Fluent 轻背景、强调色高亮、细边框、圆角、轻阴影；
+- 配色显式使用 `color_format: argb`，避免 Weasel 默认 ABGR 造成的透明/偏色问题；
 - 使用 `Microsoft YaHei UI` 和 Segoe UI 字体层级；
 - `inline_preedit` 让输入拼音显示在目标程序文本框内；候选窗口只绘制候选和注释；
 - 目标程序不支持 inline preedit 时，输入显示行为由 Weasel 决定。

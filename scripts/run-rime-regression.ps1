@@ -34,14 +34,14 @@ if (Test-Path $userData) {
   Remove-Item -LiteralPath $userData -Recurse -Force
 }
 New-Item -ItemType Directory -Path $userData | Out-Null
-Copy-Item (Join-Path $repo 'coxhup-rime\default.custom.yaml') $userData -Force
-Copy-Item (Join-Path $repo 'coxhup-rime\coxhup.schema.yaml') $userData -Force
-Copy-Item (Join-Path $repo 'coxhup-rime\rime.lua') $userData -Force
-Copy-Item (Join-Path $repo 'coxhup-rime\lua') (Join-Path $userData 'lua') -Recurse -Force
+Copy-Item (Join-Path $repo 'rime-user\default.custom.yaml') $userData -Force
+Copy-Item (Join-Path $repo 'rime-user\coxhup.schema.yaml') $userData -Force
+Copy-Item (Join-Path $repo 'rime-user\rime.lua') $userData -Force
+Copy-Item (Join-Path $repo 'rime-user\lua') (Join-Path $userData 'lua') -Recurse -Force
 
 $exe = Join-Path $repo 'target\rime_regression.exe'
 $include = Join-Path $repo 'upstream\rime-librime\src'
-$source = Join-Path $repo 'rime-coxhup\tools\rime_regression.cc'
+$source = Join-Path $repo 'rime-integration\tools\rime_regression.cc'
 $build = "call `"$VcVars`" >nul && cl /nologo /std:c++17 /EHsc /utf-8 /I `"$include`" `"$source`" /Fe:`"$exe`""
 Push-Location $repo
 try {

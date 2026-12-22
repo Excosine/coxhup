@@ -54,10 +54,10 @@ speller:
   delimiter: " '"
 
 coxhup:
-  bridge: D:/code/coxhup/coxhup-rime/lua/coxhup_bridge.dll
-  rust_dll: D:/code/coxhup/coxhup-rime/lua/coxhup.dll
+  bridge: D:/code/coxhup/rime-user/lua/coxhup_bridge.dll
+  rust_dll: D:/code/coxhup/rime-user/lua/coxhup.dll
   data_dir: D:/code/coxhup/data
-  user_memory: D:/code/coxhup/coxhup-rime/user_memory.tsv
+  user_memory: D:/code/coxhup/rime-user/user_memory.tsv
 
 punctuator:
   import_preset: default

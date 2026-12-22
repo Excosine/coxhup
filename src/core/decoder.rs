@@ -38,9 +38,7 @@ pub struct DecoderConfig {
     pub max_words_per_base: usize,
     /// 多词组合（如 2+2）在完整候选中最多保留多少个；单字/单词候选不受此限制。
     pub max_multiword_candidates: usize,
-    /// 部分选择中首字候选的数量上限。
-    pub max_partial_chars: usize,
-    /// 部分选择中首词候选的数量上限。
+    /// 部分选择中首词候选的数量上限；首字候选不限制，放在最后兜底。
     pub max_partial_words: usize,
     /// 预测候选被选中时的用户计数权重。
     pub prediction_user_weight: f64,
@@ -78,7 +76,6 @@ impl Default for DecoderConfig {
             k_per_state: 128,
             max_words_per_base: 64,
             max_multiword_candidates: 20,
-            max_partial_chars: 10,
             max_partial_words: 5,
             prediction_user_weight: 0.5,
             user_boost: 0.6,
@@ -290,7 +287,7 @@ impl Decoder {
             push_unique(&mut out, &mut seen, candidate);
         }
 
-        out.truncate(self.config.max_candidates);
+        // 不截断最后的部分选择组：首字兜底候选可以排到后面的页。
         out
     }
 
@@ -312,6 +309,7 @@ impl Decoder {
         if s.len() < 3 {
             return Vec::new();
         }
+
         let mut by_text: HashMap<String, TokenOption> = HashMap::new();
         for token in self.tokens_at(s, 0) {
             if token.end >= s.len() {
@@ -343,7 +341,6 @@ impl Decoder {
         };
         chars.sort_by(sort_tokens);
         words.sort_by(sort_tokens);
-        chars.truncate(self.config.max_partial_chars);
         words.truncate(self.config.max_partial_words);
 
         let mut out = Vec::with_capacity(chars.len() + words.len());

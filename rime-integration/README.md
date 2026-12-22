@@ -1,14 +1,14 @@
-# rime-coxhup：coxhup 的 Rime 桥接
+# rime-integration：coxhup 的 Rime 桥接
 
 当前 Windows/Weasel 实际使用的是内置 `lua_translator` + Lua C 模块路线：
 
 ```text
 Rime/Weasel
   └─ lua_translator@coxhup_translator
-       └─ coxhup-rime/rime.lua
-            └─ coxhup-rime/lua/coxhup.lua
-                 └─ coxhup-rime/lua/coxhup_bridge.dll
-                      └─ coxhup-rime/lua/coxhup.dll
+       └─ rime-user/rime.lua
+            └─ rime-user/lua/coxhup.lua
+                 └─ rime-user/lua/coxhup_bridge.dll
+                      └─ rime-user/lua/coxhup.dll
 ```
 
 不需要重编 Weasel 或 librime。之前的 C++ `coxhup_translator` 路线已经删除，避免维护一条未使用的
@@ -21,8 +21,8 @@ librime 内部接口构建路径。
 - `schema/coxhup-package.schema.yaml`：相对路径的发布 schema；
 - `tools/rime_regression.cc`：真实 Rime 回归测试程序；
 - `test/ffi_smoke.cc`：不依赖 Rime 的 Windows DLL 冒烟测试；
-- `../coxhup-rime/lua/coxhup.lua`：实际使用的 Lua translator 适配层；
-- `../coxhup-rime/rime.lua`：把 `coxhup` 挂到 `coxhup_translator`；
+- `../rime-user/lua/coxhup.lua`：实际使用的 Lua translator 适配层；
+- `../rime-user/rime.lua`：把 `coxhup` 挂到 `coxhup_translator`；
 - `../scripts/run-rime-regression.ps1`：真实 Rime 回归入口；
 - `../scripts/package.ps1`：生成便携 Rime 用户目录包。
 
@@ -52,8 +52,8 @@ Lua import library：target/rime_lua.lib（由 rime.dll 的 lua* 导出生成）
 ```powershell
 call "D:\Application\visual_studio\VC\Auxiliary\Build\vcvars64.bat"
 cl /nologo /std:c++17 /EHsc /utf-8 /LD `
-  /I upstream\lua /I rime-coxhup\include `
-  rime-coxhup\lua\coxhup_bridge.cc `
+  /I upstream\lua /I rime-integration\include `
+  rime-integration\lua\coxhup_bridge.cc `
   /Fe:target\coxhup_bridge.dll `
   /link target\rime_lua.lib
 ```
@@ -61,8 +61,8 @@ cl /nologo /std:c++17 /EHsc /utf-8 /LD `
 然后复制：
 
 ```text
-target\release\coxhup.dll -> coxhup-rime\lua\coxhup.dll
-target\coxhup_bridge.dll  -> coxhup-rime\lua\coxhup_bridge.dll
+target\release\coxhup.dll -> rime-user\lua\coxhup.dll
+target\coxhup_bridge.dll  -> rime-user\lua\coxhup_bridge.dll
 ```
 
 ## C ABI
@@ -163,8 +163,8 @@ data/lm.gram
 输出：
 
 ```text
-target\coxhup-rime-package\coxhup-rime
-target\coxhup-rime-package\coxhup-rime.zip
+target\rime-user-package\rime-user
+target\rime-user-package\rime-user.zip
 ```
 
 包含相对路径 schema、Fluent `weasel.custom.yaml`、Lua 适配层、两个 DLL、数据、
@@ -172,7 +172,7 @@ target\coxhup-rime-package\coxhup-rime.zip
 
 ### Weasel Fluent 界面
 
-`coxhup-rime/weasel.custom.yaml` 已纳入版本控制：
+`rime-user/weasel.custom.yaml` 已纳入版本控制：
 
 - 横向候选栏；
 - `inline_preedit: true`：输入显示在目标程序文本框；

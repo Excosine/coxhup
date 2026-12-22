@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $source = $PSScriptRoot
 if (-not (Test-Path (Join-Path $source 'coxhup.schema.yaml'))) {
-  throw "Install-RimePackage.ps1 must be run from the packaged coxhup-rime directory"
+  throw "Install-RimePackage.ps1 must be run from the packaged rime-user directory"
 }
 if (-not (Test-Path $RimeUserDir)) {
   New-Item -ItemType Directory -Path $RimeUserDir -Force | Out-Null
