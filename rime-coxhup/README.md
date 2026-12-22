@@ -55,7 +55,12 @@ target\ffi_smoke.exe target\release\coxhup.dll data
 
 ## 构建 Rime 插件
 
-插件依赖 librime 的**私有 C++ 头文件**，CMake 需要三个变量：
+插件依赖 librime 的**私有 C++ 头文件**。Windows 上必须使用 MSVC：
+从「x64 Native Tools Command Prompt for VS 2022」启动，或先执行
+`call vcvars64.bat`；普通 PowerShell 中找不到 `cl.exe` 是正常的，
+因为 Visual Studio 不会把编译器加入全局 `PATH`。
+
+CMake 需要三个变量：
 
 ```powershell
 cmake -S rime-coxhup -B build-rime-coxhup `
