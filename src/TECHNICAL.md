@@ -383,6 +383,25 @@ target/rime-user-package/rime-user
 target/rime-user-package/rime-user.zip
 ```
 
+一键构建并打包：
+
+```powershell
+.\scripts\build-release.ps1
+```
+
+默认会依次执行 Rust release 构建、Rust 测试、`lexicon.bin` 生成、bridge 查找和
+打包。可用参数：
+
+```text
+-SkipTests       跳过 Rust 测试
+-FetchLm         缺少 data/lm.gram 时下载模型
+-BridgeDll <path> 指定 Lua bridge 路径
+```
+
+如果 `target/coxhup_bridge.dll` 不存在，脚本会依次尝试常见的已安装位置；都找不到时
+需要使用 `-BridgeDll`，或在恢复 `upstream/lua`、`target/rime_lua.lib` 后重新构建
+bridge。本仓库不包含 GitHub Actions。
+
 发布环境把包安装到默认 Rime 用户目录 `%APPDATA%\Rime`，并运行
 `WeaselDeployer.exe /deploy`。
 
