@@ -178,6 +178,34 @@ char_score = ln(freq / total_freq)
 - 部分选择整体排在完整和预测之后；
 - 不做最后组截断，保证生僻字兜底能翻到后面的页。
 
+### 5.4 输入长度硬限制
+
+Rust 默认 `max_input_len = 32`，`Decoder::query_at` 对超过 32 键的输入直接返回空。
+32 键对应 8 个字，每字 2 键双拼 + 2 键形码，是完整 8 字词的上限。
+
+实测（关闭格式输出后重复查询 40 次平均）：
+
+```text
+键数      ni       qrli      yiqinuli   uzvuddtu
+ 2        0.03ms    -         -          -
+ 4        0.04ms    0.04ms    -          -
+ 8        0.13ms    0.12ms    1.06ms     0.06ms
+16        1.08ms    0.74ms    4.69ms     0.45ms
+24        0.94ms    0.91ms    5.05ms     0.85ms
+32        1.07ms    0.94ms    5.21ms     0.88ms
+```
+
+最长输入的最坏情况约 5ms，仍在前端可接受范围；把上限降到 24 不能降低最坏延迟，
+却会失去“8 字 + 每字 2 键形码”的完整输入能力，因此选择 32 作为上限。
+
+Rime 前端由 `lua_processor@coxhup_limit`（位于 `speller` 之前）执行硬限制：
+
+- 当前输入长度已经达到 `coxhup/max_input_len` 时，再按拼写字母或分隔符会被消费，
+  输入串不再增长；
+- 空格、数字、方向键、BackSpace、Escape 等选择和编辑键继续放行；
+- `coxhup/max_input_len` 在两个 schema 中都设置为 32；
+- Rust 后端仍有同样的 32 键硬限制，作为第二道防线。
+
 ## 6. 用户记忆
 
 `UserMemory` 保存三部分：
@@ -311,6 +339,7 @@ rime-integration/schema/coxhup-package.schema.yaml
 ascii_composer
 recognizer
 key_binder
+lua_processor@coxhup_limit
 speller
 punctuator
 selector

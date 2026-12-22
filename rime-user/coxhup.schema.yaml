@@ -34,6 +34,7 @@ engine:
     - ascii_composer
     - recognizer
     - key_binder
+    - lua_processor@coxhup_limit
     - speller
     - punctuator
     - selector
@@ -59,6 +60,7 @@ coxhup:
   rust_dll: D:/code/coxhup/rime-user/lua/coxhup.dll
   data_dir: D:/code/coxhup/data
   user_memory: D:/code/coxhup/rime-user/user_memory.tsv
+  max_input_len: 32
 
 punctuator:
   import_preset: default

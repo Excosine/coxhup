@@ -16,6 +16,7 @@ local state = {
   history_size = 0,
   meta = {},
   last_selected = nil,
+  max_input_len = 32,
 }
 
 local function load_bridge(path)
@@ -354,6 +355,38 @@ local function processor_func(key, env)
   return 1
 end
 
+local function limit_init(env)
+  local limit = 32
+  local config = env.engine and env.engine.schema and env.engine.schema.config
+  if config and config.get_int then
+    local configured = config:get_int("coxhup/max_input_len")
+    if configured and configured > 0 then
+      limit = configured
+    end
+  end
+  state.max_input_len = limit
+end
+
+local function limit_func(key, env)
+  if key:release() or key:ctrl() or key:alt() or key:super() then
+    return 2
+  end
+  local ctx = env.engine and env.engine.context
+  if not ctx then
+    return 2
+  end
+  local input = ctx.input or ""
+  if #input < state.max_input_len then
+    return 2
+  end
+  local ch = key.keycode
+  -- 只拦拼写字母和分隔符；空格、数字、方向键和编辑键必须继续可用。
+  if (ch >= 0x61 and ch <= 0x7a) or ch == 0x27 then
+    return 1
+  end
+  return 2
+end
+
 local function fini(env)
   -- Keep the Rust session alive: Rime may construct this translator again.
   -- Sessions are replaced in init() when the configured paths change.
@@ -366,5 +399,9 @@ return {
   processor = {
     init = processor_init,
     func = processor_func,
+  },
+  limit = {
+    init = limit_init,
+    func = limit_func,
   },
 }
