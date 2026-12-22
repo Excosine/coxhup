@@ -99,7 +99,7 @@ Lua 适配层会在选择时比较同一输入段内被跳过的候选：如果�
 - `style/horizontal: true`：横向候选；
 - `style/inline_preedit: true`：输入显示在目标程序文本框；
 - 候选窗口只显示候选和注释；
-- 配色使用 `coxhup_fluent`。
+- 配色使用 Rime 主题工坊的 `custom_light` / `custom_dark`。
 
 ## 开发用户目录
 

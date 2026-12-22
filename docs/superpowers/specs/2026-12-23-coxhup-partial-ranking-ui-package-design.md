@@ -98,9 +98,9 @@ max_partial_words = 5
 - `style/horizontal: true`；
 - `style/inline_preedit: true`；
 - `style/preedit_type: composition`；
-- 自定义 `coxhup_fluent` 浅色配色：Fluent 轻背景、强调色高亮、细边框、圆角、轻阴影；
-- 配色显式使用 `color_format: argb`，避免 Weasel 默认 ABGR 造成的透明/偏色问题；
-- 使用 `Microsoft YaHei UI` 和 Segoe UI 字体层级；
+- 使用 Rime 主题工坊的 `custom_light` / `custom_dark` 配色；
+- 颜色沿用 Weasel 默认的 ABGR 格式，浅色和深色方案都包含圆角、轻阴影；
+- 使用微软雅黑字体，`candidate_format` 提供序号和候选间距；
 - `inline_preedit` 让输入拼音显示在目标程序文本框内；候选窗口只绘制候选和注释；
 - 目标程序不支持 inline preedit 时，输入显示行为由 Weasel 决定。
 

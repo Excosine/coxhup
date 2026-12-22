@@ -1,48 +1,67 @@
-patch:
-  style/color_scheme: coxhup_fluent
-  style/horizontal: true
-  style/inline_preedit: true
-  style/preedit_type: composition
-  style/font_face: "Microsoft YaHei UI"
-  style/label_font_face: "Segoe UI"
-  style/comment_font_face: "Microsoft YaHei UI"
-  style/font_point: 16
-  style/label_font_point: 12
-  style/comment_font_point: 12
-  style/label_format: "%s"
-  style/comment_format: "  %s"
-  style/display_tray_icon: false
-  style/layout/align_type: center
-  style/layout/min_width: 0
-  style/layout/max_width: 900
-  style/layout/border_width: 1
-  style/layout/margin_x: 12
-  style/layout/margin_y: 8
-  style/layout/spacing: 10
-  style/layout/candidate_spacing: 18
-  style/layout/hilite_spacing: 5
-  style/layout/hilite_padding: 6
-  style/layout/corner_radius: 8
-  style/layout/round_corner: 6
-  style/layout/shadow_radius: 12
-  style/layout/shadow_offset_x: 0
-  style/layout/shadow_offset_y: 3
+# weasel.custom.yaml
+# 由 Rime 主题工坊生成 —— 放入 Rime 用户目录后「重新部署」生效
+# 颜色格式为 ABGR：0xAABBGGRR（AA=透明度，BB=蓝，GG=绿，RR=红）
 
-  preset_color_schemes/coxhup_fluent:
-    name: "Fluent Light"
-    author: "coxhup"
-    # Weasel's default color format is ABGR; use explicit ARGB for clarity.
-    color_format: argb
-    back_color: 0xFFFFFFFF
-    border_color: 0xFFE5E5E5
-    shadow_color: 0x22000000
-    text_color: 0xFF1B1B1B
-    candidate_text_color: 0xFF1B1B1B
-    comment_text_color: 0xFF666666
-    label_color: 0xFF5C5C5C
-    hilited_text_color: 0xFF1B1B1B
-    hilited_back_color: 0xFFFFFFFF
-    hilited_candidate_text_color: 0xFF1B1B1B
-    hilited_candidate_back_color: 0xFFE5F1FB
-    hilited_comment_text_color: 0xFF4A4A4A
-    hilited_label_color: 0xFF005FB8
+patch:
+  "style/color_scheme": custom_light
+  "style/color_scheme_dark": custom_dark
+
+  "style/+":
+    horizontal: true                    # 候选窗横排 / 竖排
+    inline_preedit: true            # 编码内嵌到应用中（候选窗不再显示编码行）
+    candidate_format: '%c %@ '
+    font_face: "微软雅黑"
+    font_point: 13
+    label_font_point: 12
+    comment_font_point: 12
+    layout:
+      margin_x: 4
+      margin_y: 4
+      spacing: 10
+      candidate_spacing: 8
+      border: 2
+      corner_radius: 10
+      round_corner: 8
+      hilite_spacing: 6
+      hilite_padding: 4
+      hilite_padding_x: 4
+      shadow_radius: 8
+      shadow_offset_x: 0
+      shadow_offset_y: 3
+
+  "preset_color_schemes/+":
+    custom_light:
+      name: "未命名主题（亮）"
+      author: "rime-theme"
+      back_color: 0xF9F9F9                        # 候选窗整体背景色
+      border_color: 0xE4E4E4                      # 窗口边框颜色
+      shadow_color: 0x26000000                    # 窗口阴影颜色（仅小狼毫）
+      text_color: 0x1F1F1F                        # 已输入编码的文字颜色
+      hilited_text_color: 0x1F1F1F                # 编码行中被选中/转换段的文字颜色
+      hilited_back_color: 0xEDEDED                # 编码行中被选中/转换段的背景色
+      label_color: 0x8A8A8A                       # 普通候选项的序号颜色
+      candidate_text_color: 0x1F1F1F              # 普通候选词的文字颜色
+      comment_text_color: 0x9A9A9A                # 候选词的注释文字（如全拼、繁体提示）
+      hilited_candidate_text_color: 0x1F1F1F      # 被选中候选词的文字颜色
+      hilited_candidate_back_color: 0xE6E6E6      # 被选中候选项的背景色
+      hilited_label_color: 0x6B6B6B               # 被选中候选项的序号颜色
+      hilited_comment_text_color: 0x8A8A8A        # 被选中候选项的注释文字颜色
+      hilited_mark_color: 0xC06700                # 选中项左侧的小标记（Win11 风格竖条，仅小狼毫）
+
+    custom_dark:
+      name: "未命名主题（暗）"
+      author: "rime-theme"
+      back_color: 0x2C2C2C                        # 候选窗整体背景色
+      border_color: 0x3A3A3A                      # 窗口边框颜色
+      shadow_color: 0x59000000                    # 窗口阴影颜色（仅小狼毫）
+      text_color: 0xF0F0F0                        # 已输入编码的文字颜色
+      hilited_text_color: 0xFFFFFF                # 编码行中被选中/转换段的文字颜色
+      hilited_back_color: 0x3D3D3D                # 编码行中被选中/转换段的背景色
+      label_color: 0x9C9C9C                       # 普通候选项的序号颜色
+      candidate_text_color: 0xF0F0F0              # 普通候选词的文字颜色
+      comment_text_color: 0x8F8F8F                # 候选词的注释文字（如全拼、繁体提示）
+      hilited_candidate_text_color: 0xFFFFFF      # 被选中候选词的文字颜色
+      hilited_candidate_back_color: 0x404040      # 被选中候选项的背景色
+      hilited_label_color: 0xBDBDBD               # 被选中候选项的序号颜色
+      hilited_comment_text_color: 0xA8A8A8        # 被选中候选项的注释文字颜色
+      hilited_mark_color: 0xFFC24C                # 选中项左侧的小标记（Win11 风格竖条，仅小狼毫）
