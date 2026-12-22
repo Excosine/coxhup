@@ -113,6 +113,32 @@ impl PrefixTree {
         }
     }
 
+    /// 是否存在恰好长度为 `total_len` 的终结点位于 `prefix` 之下。
+    /// 用于长词 token 枚举时提前剪掉不可能的基础码前缀。
+    pub fn has_terminal_at_depth(&self, prefix: &str, total_len: usize) -> bool {
+        if total_len < prefix.len() {
+            return false;
+        }
+        let Some(node) = self.walk(prefix) else {
+            return false;
+        };
+        self.has_terminal_depth(node, prefix.len(), total_len)
+    }
+
+    fn has_terminal_depth(&self, node: u32, depth: usize, target: usize) -> bool {
+        if depth == target {
+            return self.nodes[node as usize].terminal != NONE;
+        }
+        let mut child = self.nodes[node as usize].first_child;
+        while child != NONE {
+            if self.has_terminal_depth(child, depth + 1, target) {
+                return true;
+            }
+            child = self.nodes[child as usize].next_sibling;
+        }
+        false
+    }
+
     /// 返回所有以 `prefix` 开头的基础码在排序数组中的下标（升序）。
     pub fn terminal_indexes_with_prefix(&self, prefix: &str) -> Vec<u32> {
         let Some(root) = self.walk(prefix) else {

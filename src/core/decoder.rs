@@ -41,20 +41,26 @@ pub struct DecoderConfig {
     pub user_boost: f64,
     /// 用户自组词的额外初始增益。
     pub user_word_boost: f64,
+    /// 输入超过这个键数后开始自适应降低每状态 beam。
+    pub long_input_threshold: usize,
+    /// 长输入的每状态 beam 上限。
+    pub long_input_k: usize,
     pub scoring: ScoringWeights,
 }
 
 impl Default for DecoderConfig {
     fn default() -> Self {
         Self {
-            max_chars: 4,
-            max_input_len: 12,
+            max_chars: 8,
+            max_input_len: 32,
             max_candidates: 100,
             k_per_state: 128,
             max_words_per_base: 64,
             max_multiword_candidates: 20,
             user_boost: 0.6,
             user_word_boost: 1.0,
+            long_input_threshold: 8,
+            long_input_k: 32,
             scoring: ScoringWeights::default(),
         }
     }
@@ -64,7 +70,7 @@ impl Default for DecoderConfig {
 ///
 /// 输入串 S 的候选是若干词的拼写：
 ///   - 每个字都是 2 键双拼 + 可选的 0/1/2 键形码前缀，任意字都可以带形码；
-///   - 单字 token 候选长度 1；词 token 的词表长度 2–4；
+///   - 单字 token 候选长度 1；词 token 的词表长度由词表决定（当前支持 2–8）；
 /// 由 DP 在输入串上切分词 token；单字 token 只能单独成为候选，
 /// 词句由若干词 token 组成。多字候选的总字数上限为 `max_chars`。
 #[derive(Debug, Clone)]
@@ -330,7 +336,7 @@ impl Decoder {
     fn prediction_second_keys(&self, s: &str) -> Vec<u8> {
         let mut seen = [false; 26];
         if s.len() >= 3 {
-            for m in 2..=self.config.max_chars {
+            for m in 2..=self.max_word_chars() {
                 let mut marker_lens = vec![0u8; m - 1];
                 self.collect_prediction_keys(s, m, 0, &mut marker_lens, &mut seen);
             }
@@ -448,6 +454,55 @@ impl Decoder {
         }
     }
 
+    /// 半音节预测：只输入了一个音码的首键时，直接预测所有以该键开头的常用字。
+    /// 这里刻意不看上下文（前面已经选择了什么），因为出现单独半音节时，
+    /// 用户通常是在打一个与前面不组成词的新字；预测结果与单独输入这个键完全一致，
+    /// 顺序按字频（常用字优先）。
+    fn single_key_predictions(&self, s: &str) -> Vec<PredictionPath> {
+        let Some(&first) = s.as_bytes().first() else {
+            return Vec::new();
+        };
+        if !first.is_ascii_lowercase() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for info in self.chars.chars() {
+            let Some(code) = info.readings.iter().find(|code| {
+                code.len() == 2
+                    && code.as_bytes()[0] == first
+                    && code.as_bytes()[1].is_ascii_lowercase()
+            }) else {
+                continue;
+            };
+            let key = (code.as_bytes()[1] as char).to_string();
+            let text = info.ch.to_string();
+            out.push(PredictionPath {
+                text: text.clone(),
+                key,
+                path: CandidatePath {
+                    text,
+                    score: self.char_score(info),
+                    spans: vec![HintSpan {
+                        pinyin_end: s.len(),
+                        char_end: s.len(),
+                        ch: info.ch,
+                    }],
+                    base: code.clone(),
+                    segments: vec![info.ch.to_string()],
+                },
+            });
+        }
+        out.sort_by(|a, b| {
+            b.path
+                .score
+                .total_cmp(&a.path.score)
+                .then_with(|| a.text.cmp(&b.text))
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        out.truncate(self.config.max_candidates);
+        out
+    }
+
     /// 补完最后半个音码：先由词表前缀筛出可能的第二键，再补一码复用完整解码。
     /// 只保留至少两个字的结果，避免一进入首键就出现大量单字预测。
     fn predictions_for(
@@ -455,6 +510,9 @@ impl Decoder {
         s: &str,
         cache: &mut HashMap<String, Vec<CandidatePath>>,
     ) -> Vec<PredictionPath> {
+        if s.len() == 1 {
+            return self.single_key_predictions(s);
+        }
         let mut best: HashMap<String, PredictionPath> = HashMap::new();
         for second in self.prediction_second_keys(s) {
             let mut completed = String::with_capacity(s.len() + 1);
@@ -555,6 +613,37 @@ impl Decoder {
             }
     }
 
+    fn max_word_chars(&self) -> usize {
+        self.config
+            .max_chars
+            .min(self.lexicon.max_word_len())
+            .max(1)
+    }
+
+    /// 输入越长，每个 DP 状态保留的路径越少（部分自适应 beam）。
+    fn effective_k(&self, input_len: usize) -> usize {
+        if input_len <= self.config.long_input_threshold {
+            self.config.k_per_state
+        } else if input_len <= self.config.long_input_threshold * 2 {
+            (self.config.k_per_state / 2).max(self.config.long_input_k)
+        } else {
+            self.config.long_input_k.min(self.config.k_per_state)
+        }
+    }
+
+    fn has_token_base_prefix(&self, prefix: &str, total_len: usize) -> bool {
+        if self
+            .lexicon
+            .has_base_of_length_with_prefix(prefix, total_len)
+        {
+            return true;
+        }
+        let user = self.user.borrow();
+        user.words()
+            .iter()
+            .any(|word| word.base.len() == total_len && word.base.starts_with(prefix))
+    }
+
     fn user_boost(&self, text: &str) -> f64 {
         self.user.borrow().boost(text) * self.config.user_boost
     }
@@ -618,7 +707,7 @@ impl Decoder {
         // 词 token：m 字词，每个字 2 键，且每个字都可独立带 0/1/2 键形码。
         // 枚举每个字的形码长度组合（m<=4 时最多 3^4=81 种），从输入串中
         // 取出各字的双拼拼回基础码，再按每个字的形码前缀校验词条。
-        for m in 2..=self.config.max_chars {
+        for m in 2..=self.max_word_chars() {
             let mut marker_lens = vec![0u8; m];
             self.push_word_tokens_for_patterns(s, pos, m, 0, &mut marker_lens, &mut out);
         }
@@ -634,6 +723,25 @@ impl Decoder {
         marker_lens: &mut Vec<u8>,
         out: &mut Vec<TokenOption>,
     ) {
+        // 已经确定前 idx 个字的形码长度后，基础码前缀也就确定了；
+        // 前缀树中不存在任何长度 2m 的终结点时，提前终止这一组形码分割。
+        if idx > 0 {
+            let bytes = s.as_bytes();
+            let mut prefix = String::with_capacity(2 * idx);
+            let mut offset = pos;
+            for j in 0..idx {
+                let p = marker_lens[j] as usize;
+                if offset + 2 > bytes.len() {
+                    return;
+                }
+                prefix.push_str(&s[offset..offset + 2]);
+                offset += 2 + p;
+            }
+            if !self.has_token_base_prefix(&prefix, 2 * m) {
+                return;
+            }
+        }
+
         if idx == m {
             let bytes = s.as_bytes();
             let mut span = 0usize;
@@ -749,6 +857,7 @@ impl Decoder {
     fn decode_complete(&self, s: &str) -> Vec<CandidatePath> {
         let l = s.len();
         let max_chars = self.config.max_chars;
+        let beam_k = self.effective_k(l);
         let mut dp: Vec<Vec<Vec<PartialPath>>> = (0..=l)
             .map(|_| (0..=max_chars).map(|_| Vec::new()).collect())
             .collect();
@@ -762,7 +871,7 @@ impl Decoder {
 
         for pos in 0..l {
             for c in 0..=max_chars {
-                Self::prune(&mut dp[pos][c], self.config.k_per_state);
+                Self::prune(&mut dp[pos][c], beam_k);
             }
             // 没有任何可继续扩展的状态时，直接跳过该输入位置的 token 生成：
             // 不可能从这里继续的分割不进入后续 DP。
@@ -826,7 +935,7 @@ impl Decoder {
         }
 
         for c in 1..=max_chars {
-            Self::prune(&mut dp[l][c], self.config.k_per_state);
+            Self::prune(&mut dp[l][c], beam_k);
         }
 
         let mut all: Vec<PartialPath> = Vec::new();
@@ -889,7 +998,14 @@ impl Backend for Decoder {
     fn learn_commit(&self, record: &LearningRecord) {
         let mut user = self.user.borrow_mut();
         for step in &record.selections {
-            user.bump(&step.text);
+            // 第一版反馈：越靠前的候选（排名越小）贡献越大；翻页/跳过暂未参与。
+            let weight = match step.rank {
+                Some(0) => 1.0,
+                Some(rank) if rank < 10 => 0.8,
+                Some(_) => 0.5,
+                None => 1.0,
+            };
+            user.bump_weighted(&step.text, weight);
         }
         // 多步组合再记录一次完整文本，让“常被一起选”的 2+2 组合有独立权重；
         // 单步选择已经记录了候选文本，不重复加一。
@@ -1090,8 +1206,12 @@ mod tests {
         let c = d.candidates("bir");
         assert_eq!(texts(&c), vec!["俾", "佖"]);
         assert!(c.iter().all(|x| x.predicted.is_none()));
-        // 首键也不做单字预测。
-        assert!(d.candidates("b").is_empty());
+        // 单独一个首键做半音节预测：按常用字（字频）顺序给出单字。
+        let c = d.candidates("b");
+        assert_eq!(texts(&c), vec!["比", "毙", "俾", "佖"]);
+        assert!(c
+            .iter()
+            .all(|x| x.predicted.as_deref() == Some("i") && x.hint.as_deref() == Some("i")));
     }
 
     #[test]
@@ -1147,6 +1267,7 @@ mod tests {
                     segments: vec!["连".to_string()],
                     consumed: 2,
                     predicted: None,
+                    rank: None,
                     base: Some("lm".to_string()),
                 },
                 LearningSelection {
@@ -1154,6 +1275,7 @@ mod tests {
                     segments: vec!["脸".to_string()],
                     consumed: 2,
                     predicted: None,
+                    rank: None,
                     base: Some("lm".to_string()),
                 },
             ],
@@ -1184,6 +1306,7 @@ mod tests {
                 segments: vec!["脸面".to_string(), "脸面".to_string()],
                 consumed: 8,
                 predicted: None,
+                rank: None,
                 base: Some("lmmmlmmm".to_string()),
             }],
         };

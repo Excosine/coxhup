@@ -137,7 +137,12 @@ fn half_typed_pinyin_prediction() {
         ),
         "output:\n{out}"
     );
-    assert!(out.ends_with("共 0 个候选\n"), "output:\n{out}");
+    // 单独一个首键现在是半音节预测：给出常用字顺序的单字预测。
+    assert!(out.contains(" 1. 请  (k)"), "output:\n{out}");
+    assert!(
+        out.contains("共 100 个候选（显示前 20 个）"),
+        "output:\n{out}"
+    );
 }
 
 #[test]
@@ -158,7 +163,7 @@ fn default_limit_truncates_and_reports_total() {
 
 #[test]
 fn input_passthrough_and_backend_limits() {
-    let long = "b".repeat(13);
+    let long = "b".repeat(33);
     let input = format!("b1\n:q\n\n{long}\n");
     let out = run_cli(&input, &[]);
     assert_eq!(out, "共 0 个候选\n".repeat(4), "output:\n{out}");
@@ -340,6 +345,58 @@ fn real_decoder_two_step_composition_and_prediction() {
 }
 
 #[test]
+fn expanded_words_up_to_eight_chars() {
+    let out = run_cli("yifavvjqxkuizerf\n", &["--limit", "5"]);
+    assert!(out.contains("依法追究刑事责任"), "8 字词扩展未命中:\n{out}");
+}
+
+#[test]
+fn half_syllable_prediction_is_context_independent() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    // 单独输入一个首键：按字频给出单字预测。
+    let t = decoder.candidates("t");
+    assert_eq!(t[0].text, "他");
+    assert_eq!(t[0].hint.as_deref(), Some("a"));
+    assert_eq!(t[0].predicted.as_deref(), Some("a"));
+    let plain_l: Vec<String> = decoder
+        .candidates("l")
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+
+    // 先选 神，再剩下一个半音节 l：预测结果必须与单独输入 l 完全相同。
+    let mut ime = VirtualIme::new();
+    for ch in "ufpl".chars() {
+        ime.push_char(ch);
+    }
+    let candidates = ime.candidates(&decoder);
+    let shen = candidates
+        .iter()
+        .position(|c| c.text == "神")
+        .expect("prefix candidate 神");
+    while ime.page() < shen / coxhup::ui::PAGE_SIZE {
+        assert!(ime.next_page(&decoder));
+    }
+    ime.select(&decoder, shen % coxhup::ui::PAGE_SIZE);
+    assert_eq!(ime.composition(), "神");
+    assert_eq!(ime.buffer(), "l");
+
+    let context_l: Vec<String> = ime
+        .candidates(&decoder)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert_eq!(context_l, plain_l);
+}
+
+#[test]
 fn user_memory_persists_and_reloads() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let user_path = std::env::temp_dir().join(format!(
@@ -366,6 +423,7 @@ fn user_memory_persists_and_reloads() {
                 segments: vec!["神".to_string()],
                 consumed: 3,
                 predicted: None,
+                rank: None,
                 base: Some("uf".to_string()),
             },
             LearningSelection {
@@ -373,6 +431,7 @@ fn user_memory_persists_and_reloads() {
                 segments: vec!["里".to_string()],
                 consumed: 2,
                 predicted: None,
+                rank: None,
                 base: Some("li".to_string()),
             },
         ],
@@ -418,6 +477,7 @@ fn user_memory_records_selected_multiword() {
             segments: target.segments.clone(),
             consumed: target.consumed,
             predicted: None,
+            rank: None,
             base: target.base.clone(),
         }],
     };

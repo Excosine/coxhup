@@ -27,7 +27,10 @@ git -C upstream/rime-ice sparse-checkout set cn_dicts
 # git -C upstream/rime-ice checkout --detach a324536f15d62f0f46315c4ee93f58d01d294342
 
 cargo run --bin build_table
+cargo run --release --bin build_tree
 ```
+
+> 词长范围为 2–8，当前词表 868,602 条；`build_tree` 生成 `data/prefix_tree.bin`（gitignore，发布时构建）。
 
 ## 许可提示
 

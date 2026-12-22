@@ -21,6 +21,7 @@ pub struct Lexicon {
     sorted_bases: Vec<String>,
     /// 只读基础双拼前缀树；不存词频，不展开形码组合。
     tree: PrefixTree,
+    max_word_len: usize,
     total_weight: f64,
     len: usize,
 }
@@ -60,6 +61,7 @@ impl Lexicon {
         let mut by_base: HashMap<String, Vec<WordEntry>> = HashMap::new();
         let mut total_weight = 0.0f64;
         let mut len = 0usize;
+        let mut max_word_len = 0usize;
 
         for (idx, raw) in text.split('\n').enumerate() {
             let line_no = idx + 1;
@@ -76,12 +78,13 @@ impl Lexicon {
             }
             let text_col = cols[0];
             let char_len = text_col.chars().count();
-            if !(2..=4).contains(&char_len) {
+            if !(2..=8).contains(&char_len) {
                 return Err(TableError::Invalid {
                     line: line_no,
-                    message: format!("词长必须在 2..=4: {text_col:?}"),
+                    message: format!("词长必须在 2..=8: {text_col:?}"),
                 });
             }
+            max_word_len = max_word_len.max(char_len);
             let codes: Vec<&str> = cols[1].split_whitespace().collect();
             if codes.len() != char_len {
                 return Err(TableError::Invalid {
@@ -143,6 +146,7 @@ impl Lexicon {
             by_base,
             sorted_bases,
             tree,
+            max_word_len,
             total_weight,
             len,
         })
@@ -172,6 +176,15 @@ impl Lexicon {
 
     pub fn has_base_prefix(&self, prefix: &str) -> bool {
         self.tree.has_prefix(prefix)
+    }
+
+    /// 是否存在某个完整基础码以 `prefix` 开头且总长度为 `total_len`。
+    pub fn has_base_of_length_with_prefix(&self, prefix: &str, total_len: usize) -> bool {
+        self.tree.has_terminal_at_depth(prefix, total_len)
+    }
+
+    pub fn max_word_len(&self) -> usize {
+        self.max_word_len
     }
 
     pub fn tree(&self) -> &PrefixTree {

@@ -3,14 +3,16 @@ use std::path::Path;
 
 use crate::core::TableError;
 
-/// 一次选择（或上屏后记录）的完整信息。第一版只用于用户记忆/组词，
-/// 后续可以继续补充候选排名、翻页、跳过等负反馈字段。
+/// 一次选择（或上屏后记录）的完整信息。第一版只用于用户记忆/组词；
+/// 翻页、跳过等负反馈字段后续继续扩展。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LearningSelection {
     pub text: String,
     pub segments: Vec<String>,
     pub consumed: usize,
     pub predicted: Option<String>,
+    /// 选择时该候选在完整候选列表中的排名（0 基）；目前用排名做部分反馈。
+    pub rank: Option<usize>,
     /// 该候选消费部分的基础双拼码（去掉形码）。
     pub base: Option<String>,
 }
@@ -55,7 +57,13 @@ impl UserMemory {
     }
 
     pub fn bump(&mut self, text: &str) {
-        *self.counts.entry(text.to_string()).or_insert(0.0) += 1.0;
+        self.bump_weighted(text, 1.0);
+    }
+
+    /// 带权重的选择计数。第一版用候选排名做部分反馈：越靠前权重越高；
+    /// 翻页/跳过等负反馈暂未参与。
+    pub fn bump_weighted(&mut self, text: &str, weight: f64) {
+        *self.counts.entry(text.to_string()).or_insert(0.0) += weight;
     }
 
     pub fn words(&self) -> &[UserWord] {
@@ -182,8 +190,10 @@ mod tests {
         let mut memory = UserMemory::default();
         memory.bump("比如");
         memory.bump("比如");
+        memory.bump_weighted("高排名选择", 0.5);
         memory.add_word("神里", "ufli");
         assert_eq!(memory.count("比如"), 2.0);
+        assert_eq!(memory.count("高排名选择"), 0.5);
         assert!(memory.boost("比如") > 0.0);
         assert_eq!(memory.words_for_base("ufli").len(), 1);
 

@@ -402,7 +402,7 @@ pub fn run() -> Result<(), String> {
     .unwrap();
     writeln!(
         report,
-        "- 全拼音节到小鹤双拼的映射：{} 个；词条过滤统计：字符不在 8105 跳过 {}，词长不在 2–4 跳过 {}，音节数与字数不符跳过 {}，含未知音节跳过 {}",
+        "- 全拼音节到小鹤双拼的映射：{} 个；词条过滤统计：字符不在 8105 跳过 {}，词长不在 2–8 跳过 {}，音节数与字数不符跳过 {}，含未知音节跳过 {}",
         freq_stats.syllable_map_size,
         freq_stats.skipped_chars,
         freq_stats.skipped_len,

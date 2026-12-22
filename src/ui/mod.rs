@@ -16,6 +16,8 @@ pub struct SelectionStep {
     pub segments: Vec<String>,
     pub consumed: usize,
     pub predicted: Option<String>,
+    /// 选择时该候选在完整候选列表中的排名（0 基）。
+    pub rank: Option<usize>,
     /// 该次选择实际消费的基础双拼码（去掉形码）。
     pub base: Option<String>,
 }
@@ -196,6 +198,7 @@ impl VirtualIme {
             segments: candidate.segments.clone(),
             consumed,
             predicted: candidate.predicted.clone(),
+            rank: Some(idx),
             base: candidate.base.clone(),
         });
         self.composing.push_str(&candidate.text);
@@ -222,6 +225,7 @@ impl VirtualIme {
                         segments: step.segments.clone(),
                         consumed: step.consumed,
                         predicted: step.predicted.clone(),
+                        rank: step.rank,
                         base: step.base.clone(),
                     })
                     .collect(),
@@ -544,6 +548,7 @@ mod tests {
                     segments: Vec::new(),
                     consumed: 3,
                     predicted: None,
+                    rank: Some(2),
                     base: None,
                 },
                 SelectionStep {
@@ -551,6 +556,7 @@ mod tests {
                     segments: Vec::new(),
                     consumed: 2,
                     predicted: None,
+                    rank: Some(0),
                     base: None,
                 },
             ]

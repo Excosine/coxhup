@@ -209,7 +209,7 @@ fn load_words(
             let pinyin_col = parts[1];
             let weight_col = parts[2];
             let char_len = text_col.chars().count();
-            if !(2..=4).contains(&char_len) {
+            if !(2..=8).contains(&char_len) {
                 stats.skipped_len += 1;
                 continue;
             }
