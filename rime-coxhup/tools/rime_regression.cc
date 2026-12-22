@@ -120,6 +120,28 @@ bool Candidate(RimeProbe* probe,
   return found;
 }
 
+bool CandidateAbsent(RimeProbe* probe,
+                     const char* keys,
+                     const char* text,
+                     std::vector<CandidateView>* candidates) {
+  Type(probe, keys);
+  if (!GetCandidates(probe, candidates)) {
+    return false;
+  }
+  bool absent = true;
+  for (const auto& candidate : *candidates) {
+    if (candidate.text == text) {
+      absent = false;
+      break;
+    }
+  }
+  if (!absent) {
+    std::printf("FAIL: %s unexpectedly contains %s\n", keys, text);
+  }
+  probe->api->clear_composition(probe->session);
+  return absent;
+}
+
 int FindCandidate(const std::vector<CandidateView>& candidates, const char* text) {
   for (size_t i = 0; i < candidates.size(); ++i) {
     if (candidates[i].text == text) {
@@ -216,6 +238,12 @@ int main(int argc, char** argv) {
     ++failures;
   }
   if (!Candidate(&probe, "qrml", "权利", "(i)", &candidates)) {
+    ++failures;
+  }
+  if (!Candidate(&probe, "yiqinuli", "一起努力", nullptr, &candidates)) {
+    ++failures;
+  }
+  if (!CandidateAbsent(&probe, "yiqinuli", "仪器努力", &candidates)) {
     ++failures;
   }
   if (!PrefixSelect(&probe, "nihc", "你", "好", "你好")) {

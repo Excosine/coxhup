@@ -48,13 +48,18 @@ pub extern "C" fn coxhup_open(
         };
         PathBuf::from(path)
     };
+    let mut config = DecoderConfig::default();
+    let lm_path = data_dir.join("lm.gram");
+    if lm_path.exists() {
+        config.language_model = Some(lm_path);
+    }
     match Decoder::load_with_index(
         &data_dir.join("base_table.tsv"),
         &data_dir.join("char_freq.tsv"),
         &data_dir.join("word_lexicon.tsv"),
         tree,
         Some(user_path.as_path()),
-        DecoderConfig::default(),
+        config,
     ) {
         Ok(decoder) => Box::into_raw(Box::new(CoxhupSession { decoder })),
         Err(_) => ptr::null_mut(),

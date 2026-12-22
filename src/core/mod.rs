@@ -4,11 +4,13 @@ use std::path::Path;
 
 pub mod decoder;
 pub mod lexicon;
+pub mod lm;
 pub mod prefix_tree;
 pub mod user;
 
 pub use decoder::{Decoder, DecoderConfig, ScoringWeights};
 pub use lexicon::Lexicon;
+pub use lm::OctagramLm;
 pub use prefix_tree::PrefixTree;
 pub use user::{LearningRecord, LearningSelection, UserMemory, UserWord};
 

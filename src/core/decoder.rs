@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::core::{
-    Backend, Candidate, CharInfo, CharTable, LearningRecord, Lexicon, TableError, UserMemory,
+    Backend, Candidate, CharInfo, CharTable, LearningRecord, Lexicon, OctagramLm, TableError,
+    UserMemory,
 };
 
 /// 打分的额外先验。词/字的基础分使用归一化后的 log 概率：
@@ -49,6 +50,12 @@ pub struct DecoderConfig {
     pub soft_prune_sentences: bool,
     /// 被软剪枝的多词候选需要多少用户加权选择计数才重新出现。
     pub sentence_user_count_threshold: f64,
+    /// 多词序列的 LM 得分低于此值时仍作为句子软剪枝。
+    pub sentence_lm_threshold: f64,
+    /// LM 得分加入候选总分的权重。
+    pub lm_weight: f64,
+    /// 可选的 octagram `.gram` 词序列模型路径。
+    pub language_model: Option<PathBuf>,
     /// 普通用户词从临时库晋升半永久库的考察次数阈值。
     pub user_word_promotion_threshold: f64,
     /// 疑似句子的用户词从临时库晋升半永久库的考察次数阈值（更严格）。
@@ -71,6 +78,9 @@ impl Default for DecoderConfig {
             long_input_k: 32,
             soft_prune_sentences: true,
             sentence_user_count_threshold: 10.0,
+            sentence_lm_threshold: -8.0,
+            lm_weight: 1.0,
+            language_model: None,
             user_word_promotion_threshold: 2.0,
             sentence_word_promotion_threshold: 8.0,
             scoring: ScoringWeights::default(),
@@ -95,6 +105,7 @@ pub struct Decoder {
     /// 用户记忆独立于静态词表；`RefCell` 让 `Backend::learn_commit(&self)` 能更新它。
     user: RefCell<UserMemory>,
     user_path: Option<PathBuf>,
+    lm: Option<OctagramLm>,
 }
 
 /// 候选拼写中一个字结束的位置。`pinyin_end..char_end` 是这个字已经输入的
@@ -203,6 +214,10 @@ impl Decoder {
     ) -> Self {
         let char_log_total = chars.total_freq().ln();
         let word_log_total = lexicon.total_weight().ln();
+        let lm = config
+            .language_model
+            .as_deref()
+            .and_then(|path| OctagramLm::load(path).ok());
         Self {
             chars,
             lexicon,
@@ -211,6 +226,7 @@ impl Decoder {
             word_log_total,
             user: RefCell::new(user),
             user_path,
+            lm,
         }
     }
 
@@ -626,6 +642,28 @@ impl Decoder {
         weight.ln() - self.word_log_total
     }
 
+    /// Score the transitions of a multiword path. The first word has no
+    /// preceding context and is intentionally skipped; the LM layer is about
+    /// whether adjacent words collocate.
+    fn lm_sequence_score(&self, segments: &[String]) -> Option<f64> {
+        let lm = self.lm.as_ref()?;
+        if segments.len() < 2 {
+            return None;
+        }
+        let mut context = String::new();
+        let mut total = 0.0;
+        for (i, segment) in segments.iter().enumerate() {
+            if i > 0 {
+                // Use collocation score only. The rear score is a unigram-like
+                // tail bonus and would let nonsense pairs such as 仪器+努力 pass
+                // the sentence threshold.
+                total += lm.query(&context, segment, false);
+            }
+            context.push_str(segment);
+        }
+        Some(total)
+    }
+
     fn marker_prior(&self, p: u8, is_last: bool) -> f64 {
         if p == 0 {
             return 0.0;
@@ -674,15 +712,23 @@ impl Decoder {
         self.user.borrow().boost(text) * self.config.user_boost
     }
 
-    /// 多词（句子模式）候选的软剪枝判断：默认隐藏，用户加权计数足够高才放回。
-    fn sentence_is_soft_pruned_parts(&self, text: &str, segment_count: usize) -> bool {
-        self.config.soft_prune_sentences
-            && segment_count > 1
-            && self.user.borrow().count(text) < self.config.sentence_user_count_threshold
+    /// 多词序列的软剪枝判断：有 LM 时用 LM 阈值决定，没有 LM 时退回
+    /// “默认隐藏，用户权重足够高才放回”的旧行为。
+    fn sentence_is_soft_pruned_segments(&self, text: &str, segments: &[String]) -> bool {
+        if !self.config.soft_prune_sentences || segments.len() <= 1 {
+            return false;
+        }
+        if self.user.borrow().count(text) >= self.config.sentence_user_count_threshold {
+            return false;
+        }
+        if let Some(score) = self.lm_sequence_score(segments) {
+            return score < self.config.sentence_lm_threshold;
+        }
+        true
     }
 
     fn sentence_is_soft_pruned(&self, path: &CandidatePath) -> bool {
-        self.sentence_is_soft_pruned_parts(&path.text, path.segments.len())
+        self.sentence_is_soft_pruned_segments(&path.text, &path.segments)
     }
 
     fn dynamic_char_score(&self, info: &CharInfo) -> f64 {
@@ -986,6 +1032,9 @@ impl Decoder {
         // 必须在最终排序之前应用。
         for path in &mut all {
             if path.segments.len() > 1 {
+                if let Some(lm_score) = self.lm_sequence_score(&path.segments) {
+                    path.score += self.config.lm_weight * lm_score;
+                }
                 path.score += self.user_boost(&path.text);
             }
         }
@@ -1008,7 +1057,7 @@ impl Decoder {
             if path.spans.is_empty() {
                 continue;
             }
-            if self.sentence_is_soft_pruned_parts(&path.text, path.segments.len()) {
+            if self.sentence_is_soft_pruned_segments(&path.text, &path.segments) {
                 continue;
             }
             if path.segments.len() > 1 {

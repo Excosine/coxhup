@@ -7,5 +7,6 @@ pub mod ui;
 
 pub use core::{
     Backend, Candidate, CharTable, Decoder, DecoderConfig, Entry, LearningRecord,
-    LearningSelection, Lexicon, PrefixTree, ScoringWeights, TableError, UserMemory, UserWord,
+    LearningSelection, Lexicon, OctagramLm, PrefixTree, ScoringWeights, TableError, UserMemory,
+    UserWord,
 };

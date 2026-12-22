@@ -211,8 +211,36 @@ nihc      -> 选择“你”+“好”上屏“你好”
 nihc      -> 选择“你”+“号”上屏“你号”，并写入临时用户词
 ```
 
+## 语言模型
+
+Rust 核心现在带有 `OctagramLm`，读取 Rime 的 octagram `.gram` 词级模型：
+
+```text
+data/lm.gram  （可选；来自 rimeinn/octagram-data 的 essay 词级模型）
+  → OctagramLm::query(context, word, is_rear)
+  → 多词候选序列打分
+```
+
+- `coxhup_open` 会自动加载 `data_dir/lm.gram`；
+- 有多词候选（`segments.len() > 1`）时，Rust 会对相邻词调用 octagram 的 collocation 打分；
+- 默认 `sentence_lm_threshold = -8.0`，低于阈值的多词候选仍会被软剪枝；
+- 高用户权重的组合仍可通过 `sentence_user_count_threshold` 放回；
+- 没有 `lm.gram` 时保持旧行为，所有多词候选默认软剪枝。
+
+当前手工验证：
+
+```text
+一起 + 努力   LM 分数约 -0.13，允许出现“一起努力”
+仪器 + 努力   LM 分数 -12，不出现“仪器努力”
+江泽民 + 同志 LM 分数约 -1.04
+江泽民 + 童稚 LM 分数 -12
+```
+
+`data/lm.gram` 不入库；模型来源为
+`rimeinn/octagram-data`（essay 词级模型，LGPL），可手动下载后放到 `data/lm.gram`。
+
 ## 尚未接入
 
 - C++ translator 还没有在 Windows Weasel 中动态加载或静态编入验证；当前产品路径是 Lua 路线；
-- 语言模型尚未接入，句子软剪枝仍是后备规则；
+- 用户记忆的负反馈（翻页/跳过）、衰减和打包还未完成；
 - 当前 `coxhup-rime` schema 仍包含开发机绝对路径。

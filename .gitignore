@@ -6,3 +6,4 @@
 /build-rime-coxhup/
 /rime-coxhup/build/
 tmp_*
+/data/lm.gram

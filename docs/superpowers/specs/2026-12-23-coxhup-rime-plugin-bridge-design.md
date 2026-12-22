@@ -82,6 +82,27 @@ text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base <LF>
 - Windows 冒烟程序 `rime-coxhup/test/ffi_smoke.cc` 用 `LoadLibrary` 验证 DLL 导出；
 - C++ translator 使用 librime 私有头文件做语法检查。
 
+## 语言模型接入
+
+当前 LM 采用 Rime octagram 的词级 `.gram` 模型，在 Rust 核心中直接读取 Darts
+double-array，不依赖 Rime 的内部 Grammar 对象：
+
+- 模型文件：`data/lm.gram`（可选，`rimeinn/octagram-data` 的 essay 词级模型，LGPL）；
+- `OctagramLm::query(context, word, is_rear)` 复刻 Rime octagram 的 collocation 打分；
+- 多词候选按相邻词序列累计分数，`is_rear=false` 只用搭配分数，避免把尾部一元奖励当作搭配；
+- 有 LM 时，低分多词候选按 `sentence_lm_threshold` 软剪枝；高分组合允许出现并参与排序；
+- 没有 LM 时退回原先的固定软剪枝；
+- 用户权重仍优先于 LM：用户反复选中的组合可通过 `sentence_user_count_threshold` 放回。
+
+样例：
+
+```text
+一起 + 努力   -0.13  -> 允许“一起努力”
+仪器 + 努力   -12.0  -> 丢弃
+江泽民 + 同志 -1.04  -> 允许
+江泽民 + 童稚 -12.0  -> 丢弃
+```
+
 ## 已知限制
 
 - Lua 路线的查询和上屏学习已经验证；C++ 路线的 commit notifier 仍作为后续插件方案保留；

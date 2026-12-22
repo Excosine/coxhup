@@ -90,7 +90,11 @@ qrli    -> 权利 / 权力 ...
 ksge    -> 空格 / 空 ...
 uzvuddtu -> 守株待兔 / 守住 ...
 qrml    -> 权利 / 权力 ...（半音节预测）
+yiqinuli -> 一起努力 / 一起 / 仪器 ...（LM 允许的高搭配多词候选）
 ```
+
+`data/lm.gram` 存在时，Lua 桥打开的 Rust 核心会自动加载词级 octagram 模型；
+`一起努力` 这类高搭配多词候选项不再被固定句子规则全部隐藏。
 
 括号中的形码提示来自 Rust 核心；前缀候选的 `consumed` 会映射到 Rime 的
 `Candidate.end`。上屏事件通过 Lua 选择/提交回调写回 `user_memory.tsv`。
