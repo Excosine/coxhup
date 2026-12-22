@@ -219,6 +219,8 @@ fn real_decoder_two_step_composition_and_prediction() {
         .expect("权力 predicted from qrml");
     assert_eq!(power.consumed, 4);
     assert_eq!(power.predicted.as_deref(), Some("i"));
+    // 预测只来自词表；权+莉不是词，不能在预测阶段被拼出来。
+    assert!(qrml.iter().all(|c| c.text != "权莉"));
     assert!(decoder
         .candidates("qrm")
         .iter()

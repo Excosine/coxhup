@@ -17,6 +17,8 @@ pub struct WordEntry {
 #[derive(Debug, Clone)]
 pub struct Lexicon {
     by_base: HashMap<String, Vec<WordEntry>>,
+    /// 所有基础码键排序后的副本，用于“部分基础码前缀”查询（预测早期剪枝）。
+    sorted_bases: Vec<String>,
     total_weight: f64,
     len: usize,
 }
@@ -103,8 +105,11 @@ impl Lexicon {
                     .then_with(|| a.text.cmp(&b.text))
             });
         }
+        let mut sorted_bases: Vec<String> = by_base.keys().cloned().collect();
+        sorted_bases.sort();
         Ok(Self {
             by_base,
+            sorted_bases,
             total_weight,
             len,
         })
@@ -112,6 +117,19 @@ impl Lexicon {
 
     pub fn words_for_base(&self, base: &str) -> &[WordEntry] {
         self.by_base.get(base).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// 返回所有以 `prefix` 开头的基础码键（排序序）。用于预测时只查看真实词表
+    /// 中可能存在的前缀，而不是逐个补第二键后完整解码。
+    pub fn bases_with_prefix(&self, prefix: &str) -> Vec<&str> {
+        let start = self
+            .sorted_bases
+            .partition_point(|base| base.as_str() < prefix);
+        self.sorted_bases[start..]
+            .iter()
+            .take_while(|base| base.starts_with(prefix))
+            .map(String::as_str)
+            .collect()
     }
 
     pub fn len(&self) -> usize {
@@ -143,6 +161,8 @@ mod tests {
         assert_eq!(l.words_for_base("biuw").len(), 1);
         assert!(l.words_for_base("xxxx").is_empty());
         assert_eq!(l.total_weight(), 530.0);
+        assert_eq!(l.bases_with_prefix("bir"), vec!["biru"]);
+        assert_eq!(l.bases_with_prefix("bi"), vec!["biru", "biuw", "biwo"]);
     }
 
     #[test]

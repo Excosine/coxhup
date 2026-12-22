@@ -59,9 +59,6 @@ pub struct Decoder {
     config: DecoderConfig,
     char_log_total: f64,
     word_log_total: f64,
-    /// `pinyin_second[first][second]` 表示字表里是否存在这个双拼音码。
-    /// 预测最后半个音码时只枚举真实存在的第二键，避免无谓的完整解码。
-    pinyin_second: [[bool; 26]; 26],
 }
 
 #[derive(Debug, Clone)]
@@ -118,25 +115,12 @@ impl Decoder {
     pub fn from_parts(chars: CharTable, lexicon: Lexicon, config: DecoderConfig) -> Self {
         let char_log_total = chars.total_freq().ln();
         let word_log_total = lexicon.total_weight().ln();
-        let mut pinyin_second = [[false; 26]; 26];
-        for info in chars.chars() {
-            for code in &info.readings {
-                let bytes = code.as_bytes();
-                if bytes.len() == 2
-                    && bytes[0].is_ascii_lowercase()
-                    && bytes[1].is_ascii_lowercase()
-                {
-                    pinyin_second[(bytes[0] - b'a') as usize][(bytes[1] - b'a') as usize] = true;
-                }
-            }
-        }
         Self {
             chars,
             lexicon,
             config,
             char_log_total,
             word_log_total,
-            pinyin_second,
         }
     }
 
@@ -254,28 +238,124 @@ impl Decoder {
         None
     }
 
-    fn possible_second_keys(&self, first: u8) -> Vec<u8> {
-        if !first.is_ascii_lowercase() {
-            return Vec::new();
+    /// 预测阶段的第一层早期剪枝：只用词表基础码前缀判断哪些第二键
+    /// 有可能补成一个真实词的后缀，绝不把“权莉”这类非词组合当成预测候选。
+    fn prediction_second_keys(&self, s: &str) -> Vec<u8> {
+        let mut seen = [false; 26];
+        if s.len() >= 3 {
+            for m in 2..=self.config.max_chars {
+                let mut marker_lens = vec![0u8; m - 1];
+                self.collect_prediction_keys(s, m, 0, &mut marker_lens, &mut seen);
+            }
         }
-        let row = &self.pinyin_second[(first - b'a') as usize];
-        (0..26)
-            .filter_map(|i| if row[i] { Some(b'a' + i as u8) } else { None })
+        seen.iter()
+            .enumerate()
+            .filter_map(|(i, &hit)| if hit { Some(b'a' + i as u8) } else { None })
             .collect()
     }
 
-    /// 补完最后半个音码：只枚举字表中真实存在的第二键，补一码后复用完整解码。
+    fn collect_prediction_keys(
+        &self,
+        s: &str,
+        m: usize,
+        idx: usize,
+        marker_lens: &mut Vec<u8>,
+        seen: &mut [bool; 26],
+    ) {
+        let l = s.len();
+        if idx == m - 1 {
+            let sum_prev: usize = marker_lens.iter().map(|&p| p as usize).sum();
+            let suffix_len = 2 * m - 1 + sum_prev;
+            if suffix_len > l {
+                return;
+            }
+            let suffix_start = l - suffix_len;
+            let bytes = s.as_bytes();
+            let mut prefix = String::with_capacity(2 * m - 1);
+            let mut marker_starts = Vec::with_capacity(m - 1);
+            let mut offset = suffix_start;
+            for &p in marker_lens.iter() {
+                if offset + 2 > l {
+                    return;
+                }
+                prefix.push_str(&s[offset..offset + 2]);
+                marker_starts.push(offset + 2);
+                offset += 2 + p as usize;
+            }
+            if offset >= l {
+                return;
+            }
+            prefix.push(bytes[offset] as char);
+
+            for base in self.lexicon.bases_with_prefix(&prefix) {
+                if base.len() != 2 * m {
+                    continue;
+                }
+                let words = self.lexicon.words_for_base(base);
+                let take = words.len().min(self.config.max_words_per_base);
+                for word in &words[..take] {
+                    if word.text.chars().count() != m {
+                        continue;
+                    }
+                    let mut valid = true;
+                    for (i, &p) in marker_lens.iter().enumerate() {
+                        if p == 0 {
+                            continue;
+                        }
+                        let Some(ch) = word.text.chars().nth(i) else {
+                            valid = false;
+                            break;
+                        };
+                        let Some(info) = self.chars.get(ch) else {
+                            valid = false;
+                            break;
+                        };
+                        let start = marker_starts[i];
+                        if start + p as usize > l
+                            || !info
+                                .shape
+                                .as_bytes()
+                                .starts_with(&bytes[start..start + p as usize])
+                        {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    if valid {
+                        let key = base.as_bytes()[2 * m - 1];
+                        if key.is_ascii_lowercase() {
+                            seen[(key - b'a') as usize] = true;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        for p in 0u8..=2 {
+            let min_suffix = 2 * m - 1
+                + marker_lens[..idx]
+                    .iter()
+                    .map(|&v| v as usize)
+                    .sum::<usize>()
+                + p as usize;
+            if min_suffix > l {
+                continue;
+            }
+            marker_lens[idx] = p;
+            self.collect_prediction_keys(s, m, idx + 1, marker_lens, seen);
+        }
+    }
+
+    /// 补完最后半个音码：先由词表前缀筛出可能的第二键，再补一码复用完整解码。
     /// 只保留至少两个字的结果，避免一进入首键就出现大量单字预测。
     fn predictions_for(
         &self,
         s: &str,
         cache: &mut HashMap<String, Vec<CandidatePath>>,
     ) -> Vec<PredictionPath> {
-        let Some(&last) = s.as_bytes().last() else {
-            return Vec::new();
-        };
         let mut best: HashMap<String, PredictionPath> = HashMap::new();
-        for second in self.possible_second_keys(last) {
+        for second in self.prediction_second_keys(s) {
             let mut completed = String::with_capacity(s.len() + 1);
             completed.push_str(s);
             completed.push(second as char);
@@ -363,8 +443,9 @@ impl Decoder {
         let l = bytes.len();
         let mut out = Vec::new();
 
-        // 单字 token：2 键双拼 + p 键形码。
-        if pos + 2 <= l {
+        // 单字 token：2 键双拼 + p 键形码。单字只能单独成为候选，
+        // 所以只有根位置（pos == 0）才需要生成。
+        if pos == 0 && pos + 2 <= l {
             let base = &s[pos..pos + 2];
             for p in 0u8..=2 {
                 let end = pos + 2 + p as usize;
@@ -536,6 +617,13 @@ impl Decoder {
         for pos in 0..l {
             for c in 0..=max_chars {
                 Self::prune(&mut dp[pos][c], self.config.k_per_state);
+            }
+            // 没有任何可继续扩展的状态时，直接跳过该输入位置的 token 生成：
+            // 不可能从这里继续的分割不进入后续 DP。
+            let extendable = (pos == 0 && !dp[pos][0].is_empty())
+                || (2..=max_chars).any(|c| !dp[pos][c].is_empty());
+            if !extendable {
+                continue;
             }
             let tokens = self.tokens_at(s, pos);
             if tokens.is_empty() {
