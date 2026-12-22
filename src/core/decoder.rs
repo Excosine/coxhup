@@ -48,9 +48,8 @@ impl Default for DecoderConfig {
 /// 第二版核心：词/字候选 + 码串分词。
 ///
 /// 输入串 S 的候选是若干词的拼写：
-///   - 单字 token：2 键双拼 + 0/1/2 键形码，候选长度 1；
-///   - 词 token（词表长度 2–4）：每个字 2 键双拼，唯一一个特殊字后插入 0/1/2 键形码，
-///     位置可在词内任意字。
+///   - 每个字都是 2 键双拼 + 可选的 0/1/2 键形码前缀，任意字都可以带形码；
+///   - 单字 token 候选长度 1；词 token 的词表长度 2–4；
 /// 由 DP 在输入串上切分词 token；单字 token 只能单独成为候选，
 /// 词句由若干词 token 组成。多字候选的总字数上限为 `max_chars`。
 #[derive(Debug, Clone)]
@@ -73,7 +72,6 @@ struct TokenOption {
     score: f64,
     last_char: char,
     last_marker_p: u8,
-    marker_elsewhere: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -82,7 +80,6 @@ struct PartialPath {
     text: String,
     last_char: Option<char>,
     last_marker_p: u8,
-    marker_elsewhere: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -91,7 +88,6 @@ struct CandidatePath {
     score: f64,
     last_char: char,
     last_marker_p: u8,
-    marker_elsewhere: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -189,9 +185,10 @@ impl Decoder {
             }
         } else {
             for prediction in predictions {
+                let hint = Some(prediction.key.clone());
                 let candidate = Candidate {
                     text: prediction.text,
-                    hint: None,
+                    hint,
                     consumed: s.len(),
                     predicted: Some(prediction.key),
                 };
@@ -319,17 +316,26 @@ impl Decoder {
         consumed: usize,
         predicted: Option<&str>,
     ) -> Vec<Candidate> {
-        let hints = self.hints_for(paths);
         paths
             .iter()
-            .zip(hints)
-            .map(|(path, hint)| Candidate {
+            .map(|path| Candidate {
                 text: path.text.clone(),
-                hint,
+                hint: predicted
+                    .map(str::to_string)
+                    .or_else(|| self.next_shape_hint(path)),
                 consumed,
                 predicted: predicted.map(str::to_string),
             })
             .collect()
+    }
+
+    /// 提示统一为“候选自身剩余编码的下一个键”：输入它之后该候选仍会留在
+    /// 当前候选列表中。普通候选看最后一个字剩余的形码前缀；预测候选的提示
+    /// 由调用方直接使用补出的音码键。
+    fn next_shape_hint(&self, path: &CandidatePath) -> Option<String> {
+        let info = self.chars.get(path.last_char)?;
+        let start = path.last_marker_p as usize;
+        info.shape[start..].chars().next().map(|ch| ch.to_string())
     }
 
     fn char_score(&self, info: &CharInfo) -> f64 {
@@ -378,96 +384,117 @@ impl Decoder {
                         score: self.char_score(info) + self.marker_prior(p, true),
                         last_char: info.ch,
                         last_marker_p: if p > 0 { p } else { 0 },
-                        marker_elsewhere: false,
                     });
                 }
             }
         }
 
-        // 词 token：m 字词，每个字 2 键，唯一标记字 j 后可有 p 键形码。
+        // 词 token：m 字词，每个字 2 键，且每个字都可独立带 0/1/2 键形码。
+        // 枚举每个字的形码长度组合（m<=4 时最多 3^4=81 种），从输入串中
+        // 取出各字的双拼拼回基础码，再按每个字的形码前缀校验词条。
         for m in 2..=self.config.max_chars {
-            // 无标记的拼写。
-            if pos + 2 * m <= l {
-                let base = &s[pos..pos + 2 * m];
-                self.push_word_tokens(&mut out, base, m, pos + 2 * m, 0, m, true, None);
-            }
-            // 带标记的拼写。
-            for p in 1u8..=2 {
-                let span = 2 * m + p as usize;
-                if pos + span > l {
-                    continue;
-                }
-                for j in 1..=m {
-                    let marker_start = pos + 2 * j;
-                    let marker_end = marker_start + p as usize;
-                    if marker_end > pos + span {
-                        continue;
-                    }
-                    let marker = &bytes[marker_start..marker_end];
-                    let mut base = String::with_capacity(2 * m);
-                    base.push_str(&s[pos..marker_start]);
-                    base.push_str(&s[marker_end..pos + span]);
-
-                    self.push_word_tokens(
-                        &mut out,
-                        &base,
-                        m,
-                        pos + span,
-                        p,
-                        j,
-                        j == m,
-                        Some(marker),
-                    );
-                }
-            }
+            let mut marker_lens = vec![0u8; m];
+            self.push_word_tokens_for_patterns(s, pos, m, 0, &mut marker_lens, &mut out);
         }
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn push_word_tokens(
+    fn push_word_tokens_for_patterns(
         &self,
-        out: &mut Vec<TokenOption>,
-        base: &str,
+        s: &str,
+        pos: usize,
         m: usize,
-        end: usize,
-        p: u8,
-        j: usize,
-        marker_on_last: bool,
-        marker: Option<&[u8]>,
+        idx: usize,
+        marker_lens: &mut Vec<u8>,
+        out: &mut Vec<TokenOption>,
     ) {
-        let words = self.lexicon.words_for_base(base);
-        let take = words.len().min(self.config.max_words_per_base);
-        for word in &words[..take] {
-            if word.text.chars().count() != m {
-                continue;
+        if idx == m {
+            let bytes = s.as_bytes();
+            let mut span = 0usize;
+            for &p in marker_lens.iter() {
+                span += 2 + p as usize;
             }
-            if let Some(marker) = marker {
-                let Some(marked_ch) = word.text.chars().nth(j - 1) else {
-                    continue;
-                };
-                let Some(marked_info) = self.chars.get(marked_ch) else {
-                    continue;
-                };
-                if !marked_info.shape.as_bytes().starts_with(marker) {
+            if pos + span > bytes.len() {
+                return;
+            }
+
+            let mut base = String::with_capacity(2 * m);
+            let mut marker_starts = Vec::with_capacity(m);
+            let mut offset = pos;
+            for &p in marker_lens.iter() {
+                base.push_str(&s[offset..offset + 2]);
+                let marker_start = offset + 2;
+                marker_starts.push(marker_start);
+                offset = marker_start + p as usize;
+            }
+
+            let words = self.lexicon.words_for_base(&base);
+            let take = words.len().min(self.config.max_words_per_base);
+            for word in &words[..take] {
+                if word.text.chars().count() != m {
                     continue;
                 }
+                let mut valid = true;
+                for (i, &p) in marker_lens.iter().enumerate() {
+                    if p == 0 {
+                        continue;
+                    }
+                    let Some(ch) = word.text.chars().nth(i) else {
+                        valid = false;
+                        break;
+                    };
+                    let Some(info) = self.chars.get(ch) else {
+                        valid = false;
+                        break;
+                    };
+                    let start = marker_starts[i];
+                    if !info
+                        .shape
+                        .as_bytes()
+                        .starts_with(&bytes[start..start + p as usize])
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !valid {
+                    continue;
+                }
+                let Some(last_ch) = word.text.chars().last() else {
+                    continue;
+                };
+                if self.chars.get(last_ch).is_none() {
+                    continue;
+                }
+                let mut score = self.word_score(word.weight);
+                for (i, &p) in marker_lens.iter().enumerate() {
+                    score += self.marker_prior(p, i + 1 == m);
+                }
+                out.push(TokenOption {
+                    end: pos + span,
+                    text: word.text.clone(),
+                    char_len: m,
+                    score,
+                    last_char: last_ch,
+                    last_marker_p: marker_lens[m - 1],
+                });
             }
-            let Some(last_ch) = word.text.chars().last() else {
-                continue;
-            };
-            if self.chars.get(last_ch).is_none() {
+            return;
+        }
+
+        for p in 0u8..=2 {
+            // 已经不可能塞进剩余输入时提前剪掉。
+            let min_span: usize = marker_lens[..idx]
+                .iter()
+                .map(|&v| v as usize + 2)
+                .sum::<usize>()
+                + 2 * (m - idx)
+                + p as usize;
+            if pos + min_span > s.len() {
                 continue;
             }
-            out.push(TokenOption {
-                end,
-                text: word.text.clone(),
-                char_len: m,
-                score: self.word_score(word.weight) + self.marker_prior(p, marker_on_last),
-                last_char: last_ch,
-                last_marker_p: if p > 0 && marker_on_last { p } else { 0 },
-                marker_elsewhere: p > 0 && !marker_on_last,
-            });
+            marker_lens[idx] = p;
+            self.push_word_tokens_for_patterns(s, pos, m, idx + 1, marker_lens, out);
         }
     }
 
@@ -504,7 +531,6 @@ impl Decoder {
             text: String::new(),
             last_char: None,
             last_marker_p: 0,
-            marker_elsewhere: false,
         });
 
         for pos in 0..l {
@@ -546,7 +572,6 @@ impl Decoder {
                             text,
                             last_char: Some(tok.last_char),
                             last_marker_p: tok.last_marker_p,
-                            marker_elsewhere: tok.marker_elsewhere,
                         });
                     }
                 }
@@ -581,60 +606,12 @@ impl Decoder {
                 score: path.score,
                 last_char,
                 last_marker_p: path.last_marker_p,
-                marker_elsewhere: path.marker_elsewhere,
             });
             if out.len() >= self.config.max_candidates {
                 break;
             }
         }
         out
-    }
-
-    fn hints_for(&self, cands: &[CandidatePath]) -> Vec<Option<String>> {
-        if cands.len() <= 1 {
-            return vec![None; cands.len()];
-        }
-
-        let rems: Vec<Option<String>> = cands
-            .iter()
-            .map(|c| {
-                if c.marker_elsewhere {
-                    return None;
-                }
-                let info = self.chars.get(c.last_char)?;
-                let start = c.last_marker_p as usize;
-                if start >= info.shape.len() {
-                    None
-                } else {
-                    Some(info.shape[start..].to_string())
-                }
-            })
-            .collect();
-
-        cands
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                let r = rems[i].as_ref()?;
-                let bytes = r.as_bytes();
-                for k in 1..=bytes.len() {
-                    let prefix = &bytes[..k];
-                    let count = rems
-                        .iter()
-                        .filter(|other| {
-                            other
-                                .as_ref()
-                                .is_some_and(|s| s.as_bytes().starts_with(prefix))
-                        })
-                        .count();
-                    if count == 1 {
-                        return Some(r[..k].to_string());
-                    }
-                }
-                // 追加完整个剩余形码也不能唯一时，仍然展示剩余形码。
-                Some(r.clone())
-            })
-            .collect()
     }
 }
 
@@ -702,8 +679,8 @@ mod tests {
         let d = decoder();
         let c = d.candidates("bi");
         assert_eq!(texts(&c), vec!["比", "毙", "俾", "佖"]);
-        assert_eq!(c[0].hint.as_deref(), Some("bb"));
-        assert_eq!(c[2].hint.as_deref(), Some("ru"));
+        assert_eq!(c[0].hint.as_deref(), Some("b"));
+        assert_eq!(c[2].hint.as_deref(), Some("r"));
     }
 
     #[test]
@@ -721,18 +698,36 @@ mod tests {
         assert_eq!(lian.consumed, 2);
         assert_eq!(lian.predicted, None);
 
-        // 中间标记（首字 z）也接受，只是不给末尾提示。
+        // 中间标记（首字 z）也接受；末字仍可追加形码，提示只跟最后一个字。
         let c = d.candidates("lmzmm");
         assert_eq!(c[0].text, "连绵");
         assert_eq!(c[0].consumed, 5);
-        assert_eq!(c[0].hint, None);
+        assert_eq!(c[0].hint.as_deref(), Some("s"));
 
         let c = d.candidates("lmmms");
         assert_eq!(c[0].text, "连绵");
         assert_eq!(c[0].consumed, 5);
+        assert_eq!(c[0].hint.as_deref(), Some("j"));
 
         // 但错误标记无法匹配。
         assert!(d.candidates("lmxmm").is_empty());
+    }
+
+    #[test]
+    fn every_character_can_have_its_own_marker() {
+        let d = decoder();
+        // 连 lm+zi、绵 mm+sj → 完整拼写 lmzimmsj。
+        let c = d.candidates("lmzimmsj");
+        let word = find(&c, "连绵");
+        assert_eq!(word.consumed, 8);
+        assert_eq!(word.predicted, None);
+        assert_eq!(word.hint, None);
+
+        // 首字只给 z、末字只给 s：两个字各自都带形码。
+        let c = d.candidates("lmzmms");
+        let word = find(&c, "连绵");
+        assert_eq!(word.consumed, 6);
+        assert_eq!(word.hint.as_deref(), Some("j"));
     }
 
     #[test]
@@ -758,7 +753,7 @@ mod tests {
         let lianmian = find(&c, "连绵");
         assert_eq!(lianmian.consumed, 3);
         assert_eq!(lianmian.predicted.as_deref(), Some("m"));
-        assert_eq!(lianmian.hint, None);
+        assert_eq!(lianmian.hint.as_deref(), Some("m"));
         let lianmian2 = find(&c, "脸面");
         assert_eq!(lianmian2.consumed, 3);
         assert_eq!(lianmian2.predicted.as_deref(), Some("m"));
@@ -766,6 +761,7 @@ mod tests {
         let lian = find(&c, "连");
         assert_eq!(lian.consumed, 2);
         assert_eq!(lian.predicted, None);
+        assert_eq!(lian.hint.as_deref(), Some("z"));
     }
 
     #[test]

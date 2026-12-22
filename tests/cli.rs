@@ -45,10 +45,10 @@ fn line_for<'a>(out: &'a str, needle: &str) -> &'a str {
 #[test]
 fn single_char_lists_and_narrowing() {
     let out = run_cli("bi\nbib\nbibb\nbir\nbiru\n", &["--limit", "100"]);
-    // bi：无标记单字，按字频排序（比 第一）
-    assert!(out.contains(" 1. 比  (bb)"), "output:\n{out}");
-    assert!(out.contains(" 2. 必  (dd)"), "output:\n{out}");
-    assert!(out.contains(" 3. 毕  (bu)"), "output:\n{out}");
+    // bi：无标记单字，按字频排序（比 第一）；提示是下一个有效键
+    assert!(out.contains(" 1. 比  (b)"), "output:\n{out}");
+    assert!(out.contains(" 2. 必  (d)"), "output:\n{out}");
+    assert!(out.contains(" 3. 毕  (b)"), "output:\n{out}");
     assert!(out.contains("共 69 个候选"), "output:\n{out}");
 
     // bib：多 1 个去重键，收窄到 8 个；提示只剩未输入的 b
@@ -69,7 +69,7 @@ fn single_char_lists_and_narrowing() {
     assert!(out.contains(" 1. 比如  (n)"), "output:\n{out}");
     assert!(out.contains(" 2. 俾\n"), "output:\n{out}");
     assert!(out.contains(" 3. 必入  (p)"), "output:\n{out}");
-    assert!(out.contains(" 4. 比  (bb)"), "output:\n{out}");
+    assert!(out.contains(" 4. 比  (b)"), "output:\n{out}");
     assert!(out.contains("共 71 个候选"), "output:\n{out}");
 }
 
@@ -86,15 +86,18 @@ fn word_segmentation_with_prefix_candidates() {
         "output:\n{out}"
     );
 
-    // 中间形码（首字 z）、末字形码（s / sj）都接受。
-    assert_eq!(out.matches(" 1. 连绵\n").count(), 3, "output:\n{out}");
+    // 中间形码（首字 z）、末字形码（s / sj）都接受；
+    // 完整候选的提示统一为下一个有效键。
+    assert_eq!(out.matches(" 1. 连绵  (s)").count(), 2, "output:\n{out}");
+    assert_eq!(out.matches(" 1. 连绵  (j)").count(), 1, "output:\n{out}");
+    assert_eq!(out.matches(" 1. 连绵\n").count(), 1, "output:\n{out}");
 }
 
 #[test]
 fn five_key_input_is_not_rejected_by_frontend() {
     let out = run_cli("bibib\n", &[]);
-    assert!(out.contains(" 1. 比比"), "output:\n{out}");
-    assert!(out.contains(" 2. 比  (bb)"), "output:\n{out}");
+    assert!(out.contains(" 1. 比比  (b)"), "output:\n{out}");
+    assert!(out.contains(" 2. 比  (b)"), "output:\n{out}");
     assert!(
         out.contains("共 70 个候选（显示前 20 个）"),
         "output:\n{out}"
@@ -104,7 +107,7 @@ fn five_key_input_is_not_rejected_by_frontend() {
 #[test]
 fn multi_word_candidates() {
     let out = run_cli("birubiru\n", &[]);
-    assert!(out.contains(" 1. 比如比如  (nk)"), "output:\n{out}");
+    assert!(out.contains(" 1. 比如比如  (n)"), "output:\n{out}");
     assert!(out.contains(" 5. 比如  (n)"), "output:\n{out}");
     assert!(out.contains("共 7 个候选"), "output:\n{out}");
 }
@@ -116,7 +119,7 @@ fn prefix_candidates_allow_two_step_composition() {
         out,
         concat!(
             " 1. 神  (u)\n 2. 身  (p)\n共 2 个候选\n",
-            " 1. 神力\n 2. 身历\n 3. 神  (u)\n 4. 身  (p)\n共 4 个候选\n"
+            " 1. 神力  (v)\n 2. 身历  (i)\n 3. 神  (u)\n 4. 身  (p)\n共 4 个候选\n"
         )
     );
 }
@@ -130,7 +133,7 @@ fn half_typed_pinyin_prediction() {
     );
     assert!(
         out.contains(
-            " 1. 权利\n 2. 权力\n 3. 权略\n 4. 权量\n 5. 权  (y)\n 6. 棬  (v)\n共 6 个候选"
+            " 1. 权利  (i)\n 2. 权力  (i)\n 3. 权略  (t)\n 4. 权量  (l)\n 5. 权  (y)\n 6. 棬  (v)\n共 6 个候选"
         ),
         "output:\n{out}"
     );
@@ -140,8 +143,8 @@ fn half_typed_pinyin_prediction() {
 #[test]
 fn default_limit_truncates_and_reports_total() {
     let out = run_cli("bi\n", &[]);
-    assert!(out.contains(" 1. 比  (bb)"), "output:\n{out}");
-    assert!(out.contains("20. 毙  (bb)"), "output:\n{out}");
+    assert!(out.contains(" 1. 比  (b)"), "output:\n{out}");
+    assert!(out.contains("20. 毙  (b)"), "output:\n{out}");
     assert!(
         !out.lines()
             .any(|l| l.starts_with(" 21.") || l.starts_with("21.")),
@@ -164,7 +167,7 @@ fn input_passthrough_and_backend_limits() {
 #[test]
 fn uppercase_and_batch_multiple_lines() {
     let out = run_cli("BI\nbi\n", &["--limit", "1"]);
-    assert_eq!(out.matches(" 1. 比  (bb)").count(), 2, "output:\n{out}");
+    assert_eq!(out.matches(" 1. 比  (b)").count(), 2, "output:\n{out}");
     assert!(
         out.contains("共 69 个候选（显示前 1 个）"),
         "output:\n{out}"
@@ -183,6 +186,19 @@ fn help_flag_prints_usage() {
 fn candidate_line_format_matches_spec() {
     let out = run_cli("lmmm\n", &[]);
     assert_eq!(line_for(&out, "1."), " 1. 连绵  (s)");
+}
+
+#[test]
+fn multi_marker_and_unified_hints() {
+    let out = run_cli("qrmli\nqrmliv\nqrmlih\n", &["--limit", "10"]);
+    assert_eq!(
+        out,
+        concat!(
+            " 1. 权利  (h)\n 2. 权力  (v)\n 3. 权  (y)\n 4. 棬  (v)\n共 4 个候选\n",
+            " 1. 权力  (p)\n 2. 权  (y)\n 3. 棬  (v)\n共 3 个候选\n",
+            " 1. 权利  (d)\n 2. 权  (y)\n 3. 棬  (v)\n共 3 个候选\n"
+        )
+    );
 }
 
 #[test]
