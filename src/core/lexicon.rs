@@ -36,6 +36,10 @@ pub struct Lexicon {
     word_ranges: Vec<(u32, u32)>,
     words: Vec<CompactWord>,
     text_blob: Vec<u8>,
+    /// 按基础码字节长度分组的下标，替代前缀树的“指定长度终点”查询。
+    base_by_length: Vec<Vec<u32>>,
+    /// 精确基础码 -> 下标的小型开放寻址表（值为下标 + 1，0 为空）。
+    exact_index: Vec<u32>,
     /// 发布加载时可以为空；查询会回退到有序基础码的二分查找。
     tree: Option<PrefixTree>,
     max_word_len: usize,
@@ -188,17 +192,22 @@ impl Lexicon {
         } else {
             None
         };
-        Ok(Self {
+        let mut lex = Self {
             base_blob,
             base_offsets,
             word_ranges,
             words,
             text_blob,
+            base_by_length: Vec::new(),
+            exact_index: Vec::new(),
             tree,
             max_word_len,
             total_weight,
             len,
-        })
+        };
+        lex.base_by_length = lex.build_base_by_length();
+        lex.exact_index = lex.build_exact_index();
+        Ok(lex)
     }
 
     fn parse_compact(bytes: &[u8]) -> Result<Self, TableError> {
@@ -268,12 +277,14 @@ impl Lexicon {
                 return Err(TableError::Format("紧凑词表文本越界".to_string()));
             }
         }
-        let lex = Self {
+        let mut lex = Self {
             base_blob,
             base_offsets,
             word_ranges,
             words,
             text_blob,
+            base_by_length: Vec::new(),
+            exact_index: Vec::new(),
             tree: None,
             max_word_len,
             total_weight,
@@ -283,6 +294,8 @@ impl Lexicon {
         if hash != stored_hash {
             return Err(TableError::Format("紧凑词表基础码校验失败".to_string()));
         }
+        lex.base_by_length = lex.build_base_by_length();
+        lex.exact_index = lex.build_exact_index();
         Ok(lex)
     }
 
@@ -303,10 +316,14 @@ impl Lexicon {
         Ok(())
     }
 
-    fn base_at(&self, idx: usize) -> Option<&str> {
+    fn base_bytes(&self, idx: usize) -> Option<&[u8]> {
         let start = *self.base_offsets.get(idx)? as usize;
         let end = *self.base_offsets.get(idx + 1)? as usize;
-        std::str::from_utf8(self.base_blob.get(start..end)?).ok()
+        self.base_blob.get(start..end)
+    }
+
+    fn base_at(&self, idx: usize) -> Option<&str> {
+        std::str::from_utf8(self.base_bytes(idx)?).ok()
     }
 
     fn base_strings(&self) -> impl Iterator<Item = &str> + '_ {
@@ -317,18 +334,59 @@ impl Lexicon {
         PrefixTree::bases_hash_iter(self.base_strings())
     }
 
-    fn base_index(&self, base: &str) -> Option<usize> {
-        let count = self.base_offsets.len().saturating_sub(1);
-        let (mut lo, mut hi) = (0usize, count);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            match self.base_at(mid).unwrap_or("").cmp(base) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(mid),
+    fn build_base_by_length(&self) -> Vec<Vec<u32>> {
+        let max_len = self.max_word_len.saturating_mul(2);
+        let mut out = vec![Vec::new(); max_len + 1];
+        for idx in 0..self.base_offsets.len().saturating_sub(1) {
+            let len = self
+                .base_offsets
+                .get(idx + 1)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(self.base_offsets[idx]) as usize;
+            if len < out.len() {
+                out[len].push(idx as u32);
             }
         }
-        None
+        out
+    }
+
+    fn build_exact_index(&self) -> Vec<u32> {
+        let count = self.base_offsets.len().saturating_sub(1);
+        let capacity = count.saturating_mul(2).next_power_of_two().max(16);
+        let mut table = vec![0u32; capacity];
+        let mask = capacity - 1;
+        for idx in 0..count {
+            let Some(base) = self.base_bytes(idx) else {
+                continue;
+            };
+            let mut slot = base_hash_bytes(base) as usize & mask;
+            while table[slot] != 0 {
+                slot = (slot + 1) & mask;
+            }
+            table[slot] = idx as u32 + 1;
+        }
+        table
+    }
+
+    fn base_index(&self, base: &str) -> Option<usize> {
+        if self.exact_index.is_empty() {
+            return None;
+        }
+        let mask = self.exact_index.len() - 1;
+        let bytes = base.as_bytes();
+        let mut slot = base_hash_bytes(bytes) as usize & mask;
+        loop {
+            let entry = self.exact_index[slot];
+            if entry == 0 {
+                return None;
+            }
+            let idx = (entry - 1) as usize;
+            if self.base_bytes(idx) == Some(bytes) {
+                return Some(idx);
+            }
+            slot = (slot + 1) & mask;
+        }
     }
 
     fn lower_bound(&self, prefix: &str) -> usize {
@@ -336,7 +394,7 @@ impl Lexicon {
         let (mut lo, mut hi) = (0usize, count);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if self.base_at(mid).unwrap_or("") < prefix {
+            if self.base_bytes(mid).unwrap_or(b"") < prefix.as_bytes() {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -351,8 +409,8 @@ impl Lexicon {
         let mut end = start;
         while end < count
             && self
-                .base_at(end)
-                .is_some_and(|base| base.starts_with(prefix))
+                .base_bytes(end)
+                .is_some_and(|base| base.starts_with(prefix.as_bytes()))
         {
             end += 1;
         }
@@ -404,12 +462,52 @@ impl Lexicon {
         (start..end).filter_map(|idx| self.base_at(idx)).collect()
     }
 
+    /// 返回以 `prefix` 开头且长度恰为 `total_len` 的基础码。
+    pub fn bases_with_prefix_and_length(&self, prefix: &str, total_len: usize) -> Vec<&str> {
+        if let Some(tree) = &self.tree {
+            return tree
+                .terminal_indexes_with_prefix(prefix)
+                .into_iter()
+                .filter_map(|idx| self.base_at(idx as usize))
+                .filter(|base| base.len() == total_len)
+                .collect();
+        }
+        let Some(indexes) = self.base_by_length.get(total_len) else {
+            return Vec::new();
+        };
+        let (mut lo, mut hi) = (0usize, indexes.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let base = self.base_bytes(indexes[mid] as usize).unwrap_or(b"");
+            if base < prefix.as_bytes() {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let mut out = Vec::new();
+        for idx in &indexes[lo..] {
+            let Some(base) = self.base_at(*idx as usize) else {
+                break;
+            };
+            if !base.starts_with(prefix) {
+                break;
+            }
+            out.push(base);
+        }
+        out
+    }
+
     pub fn has_base_prefix(&self, prefix: &str) -> bool {
         if let Some(tree) = &self.tree {
             return tree.has_prefix(prefix);
         }
-        let (start, end) = self.prefix_range(prefix);
-        start < end
+        let count = self.base_offsets.len().saturating_sub(1);
+        let start = self.lower_bound(prefix);
+        start < count
+            && self
+                .base_bytes(start)
+                .is_some_and(|base| base.starts_with(prefix.as_bytes()))
     }
 
     /// 是否存在某个完整基础码以 `prefix` 开头且总长度为 `total_len`。
@@ -420,13 +518,23 @@ impl Lexicon {
         if total_len < prefix.len() {
             return false;
         }
-        let (start, end) = self.prefix_range(prefix);
-        (start..end).any(|idx| {
-            self.base_offsets
-                .get(idx + 1)
-                .zip(self.base_offsets.get(idx))
-                .is_some_and(|(end, start)| (*end - *start) as usize == total_len)
-        })
+        let Some(indexes) = self.base_by_length.get(total_len) else {
+            return false;
+        };
+        let (mut lo, mut hi) = (0usize, indexes.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let base = self.base_bytes(indexes[mid] as usize).unwrap_or(b"");
+            if base < prefix.as_bytes() {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        indexes
+            .get(lo)
+            .and_then(|idx| self.base_bytes(*idx as usize))
+            .is_some_and(|base| base.starts_with(prefix.as_bytes()))
     }
 
     pub fn max_word_len(&self) -> usize {
@@ -494,6 +602,15 @@ impl Lexicon {
     pub fn total_weight(&self) -> f64 {
         self.total_weight
     }
+}
+
+fn base_hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &byte in bytes {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 fn compact_u32(value: usize, message: &str) -> Result<u32, TableError> {

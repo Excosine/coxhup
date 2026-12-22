@@ -52,9 +52,10 @@ data\prefix_tree.bin
 data\lexicon.bin
 ```
 
-Rime FFI 优先加载 `lexicon.bin`，使用有序基础码二分查找，发布路径不再加载
-`prefix_tree.bin`；缺少 `lexicon.bin` 时才回退加载 `word_lexicon.tsv` 和前缀树。
-精简后的 Rust 核心常驻内存约 43MB。发布包只带 `lexicon.bin`，不带 TSV 和前缀树。
+Rime FFI 优先加载 `lexicon.bin`，发布路径不再加载 `prefix_tree.bin`；缺少
+`lexicon.bin` 时才回退加载 `word_lexicon.tsv` 和前缀树。查询使用精确基础码哈希索引、
+按长度分组索引和有序基础码前缀查找，长输入延迟与树路径基本相当。精简后的 Rust
+核心常驻内存约 55MB。发布包只带 `lexicon.bin`，不带 TSV 和前缀树。
 
 Lua C 模块需要 Lua 5.4 头文件和从当前 `rime.dll` 导出的 Lua import library。
 当前开发环境使用：

@@ -447,7 +447,7 @@ impl Decoder {
 
             let mut bases: Vec<String> = self
                 .lexicon
-                .bases_with_prefix(&prefix)
+                .bases_with_prefix_and_length(&prefix, 2 * m)
                 .into_iter()
                 .map(str::to_string)
                 .collect();
