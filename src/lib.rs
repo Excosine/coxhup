@@ -4,4 +4,7 @@ pub mod core;
 pub mod tablegen;
 pub mod ui;
 
-pub use core::{Backend, Candidate, CodeTable, Entry, TableError};
+pub use core::{
+    Backend, Candidate, CharTable, Decoder, DecoderConfig, Entry, Lexicon, ScoringWeights,
+    TableError,
+};

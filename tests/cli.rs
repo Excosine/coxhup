@@ -39,26 +39,71 @@ fn line_for<'a>(out: &'a str, needle: &str) -> &'a str {
 }
 
 #[test]
-fn bi_lists_bi_with_hint_and_totals() {
-    let out = run_cli("bi\n", &["--limit", "100"]);
+fn single_char_lists_and_narrowing() {
+    let out = run_cli("bi\nbib\nbibb\nbir\nbiru\n", &["--limit", "100"]);
+    // bi：无标记单字，按字频排序（比 第一）
     assert!(out.contains(" 1. 比  (bb)"), "output:\n{out}");
-    assert!(
-        out.contains(" 2. 毙  (bb)"),
-        "second candidate should be 毙:\n{out}"
-    );
-    assert!(out.contains("俾  (ru)"), "output:\n{out}");
+    assert!(out.contains(" 2. 必  (dd)"), "output:\n{out}");
+    assert!(out.contains(" 3. 毕  (bu)"), "output:\n{out}");
     assert!(out.contains("共 69 个候选"), "output:\n{out}");
-    assert!(
-        !out.contains("显示前"),
-        "limit large enough, output:\n{out}"
-    );
+
+    // bib：多 1 个去重键，收窄到 8 个；提示只剩未输入的 b
+    assert!(out.contains(" 1. 比  (b)"), "output:\n{out}");
+    assert!(out.contains("共 8 个候选"), "output:\n{out}");
+
+    // bibb：标记已完整，没有后续提示；仍然列出全部候选，不自动上屏
+    assert!(out.contains(" 1. 比\n"), "output:\n{out}");
+    assert!(out.contains(" 2. 毙\n"), "output:\n{out}");
+    assert!(out.contains("共 4 个候选"), "output:\n{out}");
+
+    // bir：收窄到 俾/佖
+    assert!(out.contains(" 1. 俾  (u)"), "output:\n{out}");
+    assert!(out.contains(" 2. 佖  (b)"), "output:\n{out}");
+    assert!(out.contains("共 2 个候选"), "output:\n{out}");
+
+    // biru：两字词“比如”排在单字“俾”之前
+    assert!(out.contains(" 1. 比如  (n)"), "output:\n{out}");
+    assert!(out.contains(" 2. 俾\n"), "output:\n{out}");
+    assert!(out.contains(" 3. 必入  (p)"), "output:\n{out}");
+    assert!(out.contains("共 3 个候选"), "output:\n{out}");
+}
+
+#[test]
+fn word_segmentation_and_tail_hints() {
+    let out = run_cli("lmmm\nlmzmm\nlmmms\nlmmmsj\nlmxmm\n", &[]);
+    // lmmm：同拼音词由词频排序，提示只给末尾可追加的形码
+    assert!(out.contains(" 1. 连绵  (s)"), "output:\n{out}");
+    assert!(out.contains(" 2. 脸面  (a)"), "output:\n{out}");
+    assert!(out.contains("共 2 个候选"), "output:\n{out}");
+
+    // 中间形码（首字 z）、末字形码（s / sj）都接受；
+    // 只剩一个候选且末尾没有可追加提示时不再显示提示。
+    assert_eq!(out.matches(" 1. 连绵\n").count(), 3, "output:\n{out}");
+    assert_eq!(out.matches("共 1 个候选").count(), 3, "output:\n{out}");
+
+    // 错误标记 x 不接受
+    assert!(out.ends_with("共 0 个候选\n"), "output:\n{out}");
+}
+
+#[test]
+fn five_key_input_is_not_rejected_by_frontend() {
+    let out = run_cli("bibib\n", &[]);
+    assert!(out.contains(" 1. 比比"), "output:\n{out}");
+    assert!(out.contains("共 1 个候选"), "output:\n{out}");
+}
+
+#[test]
+fn multi_word_candidates() {
+    let out = run_cli("birubiru\n", &[]);
+    assert!(out.contains(" 1. 比如比如  (nk)"), "output:\n{out}");
+    assert!(out.contains("共 4 个候选"), "output:\n{out}");
 }
 
 #[test]
 fn default_limit_truncates_and_reports_total() {
     let out = run_cli("bi\n", &[]);
-    assert!(out.contains(" 1. 比  (bb)"));
-    assert!(out.contains("20. 笔  (vm)"), "output:\n{out}");
+    assert!(out.contains(" 1. 比  (bb)"), "output:\n{out}");
+    assert!(out.contains("20. 毙  (bb)"), "output:\n{out}");
     assert!(
         !out.lines()
             .any(|l| l.starts_with(" 21.") || l.starts_with("21.")),
@@ -71,76 +116,33 @@ fn default_limit_truncates_and_reports_total() {
 }
 
 #[test]
-fn prefixes_narrow_candidates() {
-    let out = run_cli("bib\n", &[]);
-    assert!(out.contains("共 8 个候选"), "output:\n{out}");
-    assert!(out.contains("比  (bb)"));
-    assert!(!out.contains("俾"), "bib must not match 俾:\n{out}");
+fn input_passthrough_and_backend_limits() {
+    let long = "b".repeat(13);
+    let input = format!("b1\n:q\n\n{long}\n");
+    let out = run_cli(&input, &[]);
+    assert_eq!(out, "共 0 个候选\n".repeat(4), "output:\n{out}");
+}
 
-    let out = run_cli("bibb\n", &[]);
-    assert!(out.contains("共 4 个候选"), "output:\n{out}");
-    assert_eq!(
-        out.lines()
-            .filter(|l| l.starts_with(" 1.") || l.starts_with(" 2.") || l.starts_with(" 3."))
-            .collect::<Vec<_>>()
-            .len(),
-        3,
-        "bibb should list 4 candidates without auto-commit:\n{out}"
+#[test]
+fn uppercase_and_batch_multiple_lines() {
+    let out = run_cli("BI\nbi\n", &["--limit", "1"]);
+    assert_eq!(out.matches(" 1. 比  (bb)").count(), 2, "output:\n{out}");
+    assert!(
+        out.contains("共 69 个候选（显示前 1 个）"),
+        "output:\n{out}"
     );
-    for ch in ["比", "毙", "毖", "皕"] {
-        assert!(out.contains(ch), "{ch} missing from bibb:\n{out}");
-    }
-
-    let out = run_cli("bir\n", &[]);
-    assert!(out.contains("共 2 个候选"), "output:\n{out}");
-    assert!(out.contains("俾  (ru)"));
-    assert!(out.contains("佖"));
-
-    let out = run_cli("biru\n", &[]);
-    assert!(out.contains("共 1 个候选"), "output:\n{out}");
-    assert!(out.contains(" 1. 俾  (ru)"), "output:\n{out}");
-}
-
-#[test]
-fn over_four_key_input_is_forwarded_without_frontend_rejection() {
-    let out = run_cli("bibib\n", &[]);
-    assert_eq!(out, "共 0 个候选\n");
-}
-
-#[test]
-fn arbitrary_input_is_forwarded_and_backend_returns_no_candidates() {
-    let out = run_cli("b1\n:q\n\n", &[]);
-    assert_eq!(out, "共 0 个候选\n".repeat(3));
-}
-
-#[test]
-fn backend_handles_uppercase() {
-    let out = run_cli("BI\n", &["--limit", "5"]);
-    assert!(out.contains(" 1. 比  (bb)"), "output:\n{out}");
-    assert!(out.contains("共 69 个候选"), "output:\n{out}");
-}
-
-#[test]
-fn batch_processes_multiple_lines_and_ends_at_eof() {
-    let out = run_cli("biru\nbi\n", &["--limit", "1"]);
-    let lines: Vec<&str> = out.lines().collect();
-    // biru: 1 candidate; bi: limited to 1 shown
-    assert!(out.contains(" 1. 俾  (ru)"), "output:\n{out}");
-    assert!(out.contains(" 1. 比  (bb)"), "output:\n{out}");
-    assert!(out.contains("共 1 个候选"));
-    assert!(out.contains("共 69 个候选（显示前 1 个）"));
-    assert!(lines.len() >= 4, "output:\n{out}");
 }
 
 #[test]
 fn help_flag_prints_usage() {
     let out = run_cli("", &["--help"]);
     assert!(out.contains("用法: coxhup"), "output:\n{out}");
-    assert!(out.contains("--limit"), "output:\n{out}");
+    assert!(out.contains("--char-freq"), "output:\n{out}");
+    assert!(out.contains("--lexicon"), "output:\n{out}");
 }
 
 #[test]
 fn candidate_line_format_matches_spec() {
-    let out = run_cli("biru\n", &[]);
-    assert_eq!(line_for(&out, "1."), " 1. 俾  (ru)");
+    let out = run_cli("lmmm\n", &[]);
+    assert_eq!(line_for(&out, "1."), " 1. 连绵  (s)");
 }

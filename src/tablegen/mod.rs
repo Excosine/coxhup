@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::core::Entry;
 
+mod freq;
+
 const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
 
 const COMMIT_FLYPY: &str = "09d5cb168110135810e20b2b5abf22a472380803";
@@ -212,6 +214,9 @@ pub fn run() -> Result<(), String> {
         }
     }
 
+    // 从 rime-ice 导入字频、词表、词频（输出 data/char_freq.tsv 与 data/word_lexicon.tsv）。
+    let freq_stats = freq::build(&root, &chars, &readings)?;
+
     // 交叉核对 1：full.char 的 4 码条目形码是否等于主形码
     let mut fullchar_rows = 0usize;
     let mut fullchar_agree_rows = 0usize;
@@ -276,7 +281,7 @@ pub fn run() -> Result<(), String> {
 
     // 报告
     let mut report = String::new();
-    writeln!(report, "# M1 基础码表构建报告").unwrap();
+    writeln!(report, "# 基础码表与词库构建报告").unwrap();
     writeln!(report).unwrap();
     writeln!(report, "生成命令：`cargo run --bin build_table`").unwrap();
     writeln!(report).unwrap();
@@ -296,6 +301,12 @@ pub fn run() -> Result<(), String> {
     writeln!(
         report,
         "- `iDvel/The-Table-of-General-Standard-Chinese-Characters` @ `{COMMIT_TGSCC}`：`1-8105纯汉字（按顺序排列）.txt`（8105 字表与分级）"
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "- `iDvel/rime-ice` @ `{}`：`cn_dicts/8105.dict.yaml`（字频）、`cn_dicts/base.dict.yaml`、`cn_dicts/ext.dict.yaml`、`cn_dicts/others.dict.yaml`（词表/词频/词注音）；`tencent.dict.yaml` 无注音、`41448.dict.yaml` 为无权重字表，暂不使用。许可证 GPL-3.0。",
+        freq::COMMIT_RIME_ICE
     )
     .unwrap();
     writeln!(
@@ -351,6 +362,70 @@ pub fn run() -> Result<(), String> {
     .unwrap();
     writeln!(report, "- (字, 音码) 唯一：是").unwrap();
     writeln!(report, "- 缺失形码：0；缺失音码：0").unwrap();
+    writeln!(report).unwrap();
+
+    writeln!(report, "## 字频与词库（rime-ice）").unwrap();
+    writeln!(report).unwrap();
+    writeln!(
+        report,
+        "- 字频覆盖：{}/{} 字；缺失字用 1.0 回退：{}",
+        freq_stats.char_freq_chars,
+        chars.len(),
+        if freq_stats.char_freq_missing.is_empty() {
+            "无".to_string()
+        } else {
+            freq_stats
+                .char_freq_missing
+                .iter()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "- 词条（词, 音码）去重后：{}",
+        freq_stats.word_entries
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "- 词长分布：{}",
+        freq_stats
+            .word_len_dist
+            .iter()
+            .map(|(k, v)| format!("{k} 字 {v} 条"))
+            .collect::<Vec<_>>()
+            .join("，")
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "- 全拼音节到小鹤双拼的映射：{} 个；词条过滤统计：字符不在 8105 跳过 {}，词长不在 2–4 跳过 {}，音节数与字数不符跳过 {}，含未知音节跳过 {}",
+        freq_stats.syllable_map_size,
+        freq_stats.skipped_chars,
+        freq_stats.skipped_len,
+        freq_stats.skipped_syllable_mismatch,
+        freq_stats.skipped_unknown_syllable
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "- 未知音节（前 20）：{}",
+        if freq_stats.unknown_syllables.is_empty() {
+            "无".to_string()
+        } else {
+            freq_stats
+                .unknown_syllables
+                .iter()
+                .take(20)
+                .map(|(s, n)| format!("{s}×{n}"))
+                .collect::<Vec<_>>()
+                .join("，")
+        }
+    )
+    .unwrap();
     writeln!(report).unwrap();
 
     writeln!(report, "## 交叉核对").unwrap();

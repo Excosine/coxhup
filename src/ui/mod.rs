@@ -156,26 +156,35 @@ impl VirtualIme {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::CodeTable;
-    use std::path::PathBuf;
-
-    fn real_table() -> CodeTable {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/base_table.tsv");
-        CodeTable::load(&path).expect("load data/base_table.tsv")
-    }
 
     struct FakeBackend {
         items: Vec<Candidate>,
+        only_for: &'static str,
+    }
+
+    impl FakeBackend {
+        fn new(only_for: &'static str, items: Vec<Candidate>) -> Self {
+            Self { items, only_for }
+        }
     }
 
     impl Backend for FakeBackend {
         fn candidates(&self, input: &str) -> Vec<Candidate> {
-            if input == "x" {
+            if input == self.only_for {
                 self.items.clone()
             } else {
                 Vec::new()
             }
         }
+    }
+
+    fn items(n: usize) -> Vec<Candidate> {
+        (1..=n)
+            .map(|i| Candidate {
+                text: format!("候选{i}"),
+                hint: Some(format!("h{i}")),
+            })
+            .collect()
     }
 
     #[test]
@@ -193,69 +202,63 @@ mod tests {
     }
 
     #[test]
-    fn backend_normalizes_and_decides_candidates() {
-        let table = real_table();
+    fn backend_decides_candidates_and_frontend_renders_them() {
+        let backend = FakeBackend::new("x", items(2));
         let mut ime = VirtualIme::new();
         ime.push_char('B');
         ime.push_char('I');
         assert_eq!(ime.buffer(), "BI");
-        assert_eq!(ime.candidates(&table).len(), 69);
-        let out = ime.render(&table);
+        assert!(ime.candidates(&backend).is_empty());
+        let out = ime.render(&backend);
         assert!(out.contains(">BI\n"), "render:\n{out}");
-        assert!(out.contains("1. 比(bb)"), "render:\n{out}");
-
-        // 超过 4 键、前面的内容都由后端决定：返回空候选即可，前端不报错。
-        ime.clear_buffer();
-        for c in "bibib".chars() {
-            ime.push_char(c);
-        }
-        let out = ime.render(&table);
         assert!(out.contains("（无匹配候选）"), "render:\n{out}");
-        assert!(!out.contains("M2"), "render:\n{out}");
+
+        ime.clear_buffer();
+        ime.push_char('x');
+        let out = ime.render(&backend);
+        assert!(out.contains("1. 候选1(h1)  2. 候选2(h2)"), "render:\n{out}");
+        assert!(out.contains("共 2 个候选"), "render:\n{out}");
     }
 
     #[test]
     fn select_commits_candidate_and_resets_buffer() {
-        let table = real_table();
+        let backend = FakeBackend::new("x", items(2));
         let mut ime = VirtualIme::new();
-        for c in "bi".chars() {
-            ime.push_char(c);
-        }
-        assert_eq!(ime.select(&table, 0).as_deref(), Some("比"));
-        assert_eq!(ime.committed(), "比");
+        ime.push_char('x');
+        assert_eq!(ime.select(&backend, 0).as_deref(), Some("候选1"));
+        assert_eq!(ime.committed(), "候选1");
         assert_eq!(ime.buffer(), "");
         assert_eq!(ime.page(), 0);
 
-        for c in "biru".chars() {
-            ime.push_char(c);
-        }
-        assert_eq!(ime.select(&table, 0).as_deref(), Some("俾"));
-        assert_eq!(ime.committed(), "比俾");
-        assert_eq!(ime.select(&table, 0), None);
+        ime.push_char('x');
+        assert_eq!(ime.select(&backend, 1).as_deref(), Some("候选2"));
+        assert_eq!(ime.committed(), "候选1候选2");
+        assert_eq!(ime.select(&backend, 0), None);
     }
 
     #[test]
     fn paging_updates_page_and_render() {
-        let table = real_table();
+        let backend = FakeBackend::new("x", items(25));
         let mut ime = VirtualIme::new();
-        for c in "bi".chars() {
-            ime.push_char(c);
-        }
-        assert_eq!(ime.candidates(&table).len(), 69);
-        let first = ime.render(&table);
-        assert!(first.contains(">bi\n"), "render:\n{first}");
-        assert!(first.contains("1. 比(bb)  2. 毙(bb)"), "render:\n{first}");
+        ime.push_char('x');
+        assert_eq!(ime.candidates(&backend).len(), 25);
+        let first = ime.render(&backend);
+        assert!(first.contains(">x\n"), "render:\n{first}");
         assert!(
-            first.contains("共 69 个候选 · 第 1/7 页"),
+            first.contains("1. 候选1(h1)  2. 候选2(h2)"),
+            "render:\n{first}"
+        );
+        assert!(
+            first.contains("共 25 个候选 · 第 1/3 页"),
             "render:\n{first}"
         );
 
-        assert!(ime.next_page(&table));
+        assert!(ime.next_page(&backend));
         assert_eq!(ime.page(), 1);
-        let second = ime.render(&table);
-        assert!(second.contains("1. 彼(iy)"), "render:\n{second}");
+        let second = ime.render(&backend);
+        assert!(second.contains("1. 候选11(h11)"), "render:\n{second}");
         assert!(
-            second.contains("共 69 个候选 · 第 2/7 页"),
+            second.contains("共 25 个候选 · 第 2/3 页"),
             "render:\n{second}"
         );
 
@@ -265,47 +268,31 @@ mod tests {
     }
 
     #[test]
-    fn render_narrowing_and_empty_candidate_state() {
-        let table = real_table();
-        let mut ime = VirtualIme::new();
-        for c in "bib".chars() {
-            ime.push_char(c);
-        }
-        let out = ime.render(&table);
-        assert!(out.contains("共 8 个候选\n"), "render:\n{out}");
-        assert!(out.contains("1. 比(bb)"), "render:\n{out}");
-        assert!(out.contains("5. 毖(bb)"), "render:\n{out}");
-        assert!(out.contains("6. 皕(bb)"), "render:\n{out}");
-        assert!(!out.contains("俾"), "render:\n{out}");
-
-        for c in "zzzz".chars() {
-            ime.push_char(c);
-        }
-        let none = ime.render(&table);
-        assert!(none.contains("（无匹配候选）"), "render:\n{none}");
-    }
-
-    #[test]
-    fn frontend_is_testable_with_a_fake_backend_and_any_candidate_text() {
-        let backend = FakeBackend {
-            items: vec![
+    fn empty_state_and_candidate_text_without_hint() {
+        let backend = FakeBackend::new(
+            "x",
+            vec![
                 Candidate {
-                    text: "你".to_string(),
-                    hint: Some("aa".to_string()),
+                    text: "连绵".to_string(),
+                    hint: Some("s".to_string()),
                 },
                 Candidate {
-                    text: "你好".to_string(),
+                    text: "多字候选".to_string(),
                     hint: None,
                 },
             ],
-        };
+        );
         let mut ime = VirtualIme::new();
+        ime.push_char('y');
+        let none = ime.render(&backend);
+        assert!(none.contains("（无匹配候选）"), "render:\n{none}");
+
+        ime.clear_buffer();
         ime.push_char('x');
         let out = ime.render(&backend);
-        assert!(out.contains("1. 你(aa)  2. 你好"), "render:\n{out}");
+        assert!(out.contains("1. 连绵(s)  2. 多字候选"), "render:\n{out}");
         assert!(out.contains("共 2 个候选"), "render:\n{out}");
-        assert_eq!(ime.select(&backend, 1).as_deref(), Some("你好"));
-        assert_eq!(ime.committed(), "你好");
-        assert_eq!(ime.buffer(), "");
+        assert_eq!(ime.select(&backend, 1).as_deref(), Some("多字候选"));
+        assert_eq!(ime.committed(), "多字候选");
     }
 }

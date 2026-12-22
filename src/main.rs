@@ -1,16 +1,21 @@
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
-use coxhup::{ui, CodeTable};
+use coxhup::{ui, Decoder};
 
 const DEFAULT_LIMIT: usize = 20;
 const DEFAULT_TABLE: &str = "data/base_table.tsv";
+const DEFAULT_CHAR_FREQ: &str = "data/char_freq.tsv";
+const DEFAULT_LEXICON: &str = "data/word_lexicon.tsv";
 
 const USAGE: &str = "用法: coxhup [选项]\n\
 选项:\n\
-  --table <路径>   码表 TSV 路径，默认 data/base_table.tsv\n\
-  --limit <N>      批处理模式最多显示 N 个候选，默认 20\n\
-  -h, --help       显示本帮助\n\
+  --table <路径>      字表 TSV，默认 data/base_table.tsv\n\
+  --char-freq <路径>  字频 TSV，默认 data/char_freq.tsv\n\
+  --lexicon <路径>    词表 TSV，默认 data/word_lexicon.tsv\n\
+  --limit <N>         批处理模式最多显示 N 个候选，默认 20\n\
+  -h, --help          显示本帮助\n\
+第二版核心（后端）: 1-4 字词/短语候选；每字基础 2 键，词内唯一特殊字可带 1-2 键形码（任意位置）；最多 12 键。\n\
 交互模式（Windows 控制台）: 逐键输入，实时显示候选与辅助码。\n\
   空格/回车=首选，1-9=选择，0=第 10 个，[ ]=翻页，退格=删键，Esc=清空，Ctrl+C=退出。\n\
 批处理模式（标准输入非终端）: 每行输入原样发给后端，逐行输出候选；读到 EOF 结束。";
@@ -32,12 +37,16 @@ fn init_console() {}
 
 struct Options {
     table: PathBuf,
+    char_freq: PathBuf,
+    lexicon: PathBuf,
     limit: usize,
     help: bool,
 }
 
 fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Options, String> {
     let mut table = PathBuf::from(DEFAULT_TABLE);
+    let mut char_freq = PathBuf::from(DEFAULT_CHAR_FREQ);
+    let mut lexicon = PathBuf::from(DEFAULT_LEXICON);
     let mut limit = DEFAULT_LIMIT;
     let mut help = false;
 
@@ -52,6 +61,18 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Options, String> 
                     .next()
                     .ok_or_else(|| "--table 需要路径参数".to_string())?;
                 table = PathBuf::from(v);
+            }
+            "--char-freq" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| "--char-freq 需要路径参数".to_string())?;
+                char_freq = PathBuf::from(v);
+            }
+            "--lexicon" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| "--lexicon 需要路径参数".to_string())?;
+                lexicon = PathBuf::from(v);
             }
             "--limit" => {
                 let v = it
@@ -69,7 +90,13 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Options, String> 
         }
     }
 
-    Ok(Options { table, limit, help })
+    Ok(Options {
+        table,
+        char_freq,
+        lexicon,
+        limit,
+        help,
+    })
 }
 
 fn main() {
@@ -87,31 +114,36 @@ fn main() {
         return;
     }
 
-    let table = match CodeTable::load(&opts.table) {
-        Ok(t) => t,
+    let decoder = match Decoder::load(&opts.table, &opts.char_freq, &opts.lexicon) {
+        Ok(d) => d,
         Err(e) => {
-            eprintln!("无法加载码表 {}: {e}", opts.table.display());
+            eprintln!(
+                "无法加载核心数据（字表 {}、字频 {}、词表 {}）: {e}",
+                opts.table.display(),
+                opts.char_freq.display(),
+                opts.lexicon.display()
+            );
             std::process::exit(1);
         }
     };
 
     if io::stdin().is_terminal() {
-        run_interactive(&table);
+        run_interactive(&decoder);
     } else {
-        ui::batch::run(&table, opts.limit);
+        ui::batch::run(&decoder, opts.limit);
     }
 }
 
 #[cfg(windows)]
-fn run_interactive(table: &CodeTable) {
-    if let Err(e) = ui::console::run(table) {
+fn run_interactive(decoder: &Decoder) {
+    if let Err(e) = ui::console::run(decoder) {
         eprintln!("交互模式失败: {e}");
         std::process::exit(1);
     }
 }
 
 #[cfg(not(windows))]
-fn run_interactive(_table: &CodeTable) {
+fn run_interactive(_decoder: &Decoder) {
     eprintln!("当前平台暂不支持交互模式；请通过标准输入管道进入批处理模式。");
     std::process::exit(1);
 }
