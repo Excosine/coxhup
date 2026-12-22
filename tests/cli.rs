@@ -345,6 +345,97 @@ fn real_decoder_two_step_composition_and_prediction() {
 }
 
 #[test]
+fn sentence_mode_soft_prunes_multiword_candidates() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let c = decoder.candidates("uzvuddtu");
+    assert!(
+        c.iter().any(|x| x.text == "守株待兔"),
+        "candidates: {:?}",
+        c
+    );
+    assert!(
+        !c.iter()
+            .any(|x| x.text == "守住歹徒" || x.text == "受助歹徒"),
+        "存在单分词时 2+2 应被软剪枝: {:?}",
+        c
+    );
+    // 软剪枝不删除前缀候选，用户仍可先选 守住，再选 歹徒。
+    assert!(c.iter().any(|x| x.text == "守住"));
+
+    // 用户权重足够高时，被软剪枝的完整 2+2 候选重新出现。
+    let record = LearningRecord {
+        input: "uzvuddtu".to_string(),
+        text: "受助歹徒".to_string(),
+        selections: vec![LearningSelection {
+            text: "受助歹徒".to_string(),
+            segments: vec!["受助".to_string(), "歹徒".to_string()],
+            consumed: 8,
+            predicted: None,
+            rank: None,
+            base: Some("uzvuddtu".to_string()),
+        }],
+    };
+    for _ in 0..12 {
+        decoder.learn_commit(&record);
+    }
+    let c = decoder.candidates("uzvuddtu");
+    assert!(
+        c.iter().any(|x| x.text == "受助歹徒"),
+        "candidates: {:?}",
+        c
+    );
+}
+
+#[test]
+fn prefix_selection_composes_soft_pruned_multiword() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let mut ime = VirtualIme::new();
+    for ch in "uzvuddtu".chars() {
+        ime.push_char(ch);
+    }
+    let c = ime.candidates(&decoder);
+    let shou = c
+        .iter()
+        .position(|x| x.text == "守住")
+        .expect("prefix candidate 守住");
+    while ime.page() < shou / coxhup::ui::PAGE_SIZE {
+        assert!(ime.next_page(&decoder));
+    }
+    ime.select(&decoder, shou % coxhup::ui::PAGE_SIZE);
+    assert_eq!(ime.composition(), "守住");
+    assert_eq!(ime.buffer(), "ddtu");
+    let c = ime.candidates(&decoder);
+    let dai = c
+        .iter()
+        .position(|x| x.text == "歹徒")
+        .expect("candidate 歹徒");
+    while ime.page() < dai / coxhup::ui::PAGE_SIZE {
+        assert!(ime.next_page(&decoder));
+    }
+    ime.select(&decoder, dai % coxhup::ui::PAGE_SIZE);
+    assert_eq!(ime.committed(), "守住歹徒");
+    assert!(decoder.user_memory().has_word("守住歹徒", "uzvuddtu"));
+    assert!(decoder
+        .candidates("uzvuddtu")
+        .iter()
+        .any(|x| x.text == "守住歹徒"));
+}
+
+#[test]
 fn expanded_words_up_to_eight_chars() {
     let out = run_cli("yifavvjqxkuizerf\n", &["--limit", "5"]);
     assert!(out.contains("依法追究刑事责任"), "8 字词扩展未命中:\n{out}");

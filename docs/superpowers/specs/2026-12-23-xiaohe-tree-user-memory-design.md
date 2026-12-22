@@ -81,6 +81,8 @@ pub user_boost: f64,
 pub user_word_boost: f64,
 pub long_input_threshold: usize, // 默认 8 键
 pub long_input_k: usize,         // 默认 32
+pub soft_prune_sentences: bool,  // 默认 true
+pub sentence_user_count_threshold: f64, // 默认 10.0
 ```
 
 `ScoringWeights` 新增：
@@ -95,6 +97,16 @@ pub segmentation_penalty: f64,
 - `max_multiword_candidates`（默认 20）限制完整候选中多词组合的数量；
 - 单字/单词候选不占这个配额；
 - 用户记忆会提升常选的 2+2，高频组合可以压过分词惩罚和静态词频差距。
+
+### 句子模式软剪枝
+
+当同一个输入存在完整**单分词**（一个词或一个字 token，`segments.len() == 1`）候选时：
+
+- 所有 `segments.len() > 1` 的多词候选被标记为“句子模式”并软剪枝，默认不进入候选列表；
+- 不删除前缀候选：`uzvuddtu` 有 `守株待兔` 时，`守住歹徒`/`受助歹徒` 等 2+2 不出现，但 `守住` 前缀候选仍在，用户可以先选 `守住` 再选 `歹徒`；
+- 被软剪枝的多词候选只有用户加权选择计数达到 `sentence_user_count_threshold`（默认 10.0）才重新出现；
+- 多步选择出的非词组合会成为用户词，后续作为单 token 用户词出现，不依赖这条完整多词候选；
+- 没有单分词候选时，2+2 等仍按普通分词惩罚、配额和用户权重竞争。
 
 ### 长输入和长词
 
@@ -181,4 +193,5 @@ W	<weight>	<base>	<text>
 - `CompositionRecord` 传递文本、分词、消费长度、预测键、排名、基础码；
 - 真实数据的两步组词生成用户词 `神里`（基础码 `ufli`），并可被后续查询命中；
 - 8 字词（如 `依法追究刑事责任`）可命中；
-- 单独首键与 `神` 后单键 `l` 的半音节预测列表一致。
+- 单独首键与 `神` 后单键 `l` 的半音节预测列表一致；
+- `uzvuddtu` 有单分词 `守株待兔` 时 2+2 被软剪枝，但 `守住` 前缀候选仍在；用户加权足够高时 2+2 重新出现。

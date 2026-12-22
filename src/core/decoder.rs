@@ -45,6 +45,10 @@ pub struct DecoderConfig {
     pub long_input_threshold: usize,
     /// 长输入的每状态 beam 上限。
     pub long_input_k: usize,
+    /// 当整个输入存在单词（单分词）候选时，把多词候选项软剪枝（默认不展示）。
+    pub soft_prune_sentences: bool,
+    /// 被软剪枝的多词候选需要多少用户加权选择计数才重新出现。
+    pub sentence_user_count_threshold: f64,
     pub scoring: ScoringWeights,
 }
 
@@ -61,6 +65,8 @@ impl Default for DecoderConfig {
             user_word_boost: 1.0,
             long_input_threshold: 8,
             long_input_k: 32,
+            soft_prune_sentences: true,
+            sentence_user_count_threshold: 10.0,
             scoring: ScoringWeights::default(),
         }
     }
@@ -958,11 +964,24 @@ impl Decoder {
         let mut seen: HashSet<String> = HashSet::new();
         let mut out: Vec<CandidatePath> = Vec::new();
         let mut multiword_count = 0usize;
+        // 已有完整单词/单分词解析时，多词组合就进入“句子模式”：
+        // 先软剪枝标记，默认不展示；只有用户对该组合的加权选择计数
+        // 足够高（sentence_user_count_threshold）时才重新放出来。
+        let has_single_token = all
+            .iter()
+            .any(|path| path.segments.len() == 1 && !path.spans.is_empty());
         for path in all {
             if !seen.insert(path.text.clone()) {
                 continue;
             }
             if path.spans.is_empty() {
+                continue;
+            }
+            if self.config.soft_prune_sentences
+                && has_single_token
+                && path.segments.len() > 1
+                && self.user.borrow().count(&path.text) < self.config.sentence_user_count_threshold
+            {
                 continue;
             }
             if path.segments.len() > 1 {
