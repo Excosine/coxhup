@@ -18,8 +18,8 @@ fn main() {
             ("守".to_string(), "株".to_string()),
             ("守住".to_string(), "歹徒".to_string()),
             ("守株".to_string(), "待兔".to_string()),
-            ("江泽民".to_string(), "同志".to_string()),
-            ("江泽民".to_string(), "童稚".to_string()),
+            ("一起".to_string(), "努力".to_string()),
+            ("仪器".to_string(), "努力".to_string()),
         ];
     }
     for (context, word) in pairs {

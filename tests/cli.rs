@@ -328,14 +328,14 @@ fn real_decoder_two_step_composition_and_prediction() {
     assert_eq!(kongge.hint.as_deref(), Some("e"));
     assert_eq!(kongge.consumed, 4);
 
-    // 非二字词同样支持：江泽民同志的后半音预测。
-    let five = decoder.candidates("jlzembtsv");
-    let jiang = five
+    // 非二字词同样支持：笔记本电脑的后半音预测。
+    let five = decoder.candidates("bijibfdmn");
+    let laptop = five
         .iter()
-        .find(|c| c.text == "江泽民同志")
-        .expect("江泽民同志 predicted");
-    assert_eq!(jiang.predicted.as_deref(), Some("i"));
-    assert_eq!(jiang.hint.as_deref(), Some("i"));
+        .find(|c| c.text == "笔记本电脑")
+        .expect("笔记本电脑 predicted");
+    assert_eq!(laptop.predicted.as_deref(), Some("c"));
+    assert_eq!(laptop.hint.as_deref(), Some("c"));
 
     // 两步自组词：ufpli → 神（消费 ufp）→ 里（消费 li）→ 整体上屏神里。
     let mut ime = VirtualIme::new();
