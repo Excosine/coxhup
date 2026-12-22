@@ -3,7 +3,5 @@
 /.idea/
 /data/prefix_tree.bin
 /data/user_memory.tsv
-/build-rime-coxhup/
-/rime-coxhup/build/
 tmp_*
 /data/lm.gram

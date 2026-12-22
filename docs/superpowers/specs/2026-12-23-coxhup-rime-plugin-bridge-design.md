@@ -19,19 +19,19 @@ Rime lua_translator@coxhup_translator
 - 已通过 Rime 引擎探针验证候选查询、前缀选择、提示和上屏学习；
 - Lua 侧缓存 Rust session，避免每次构造 translator 都加载大词表；
 - 开发环境使用的 Lua 头文件来自 `lua/lua` v5.4.7；Lua import library 从当前 `rime.dll` 导出生成；
-- C++ `coxhup_translator` 路线仍保留，用于未来非 Windows、静态构建或直接编入 librime。
+- 早期 C++ `coxhup_translator` 方案已删除，当前不再维护直接编入 librime 的构建路线。
 
 ## 分工
 
 ```text
 Rime/Weasel
   引擎、按键、组合、光标、分页、候选 UI、上屏
-        ↓ Query(input, segment)
-C++ coxhup_translator
-  读取 schema 配置；调用 C ABI；构造 FifoTranslation
+        ↓ lua_translator
+coxhup-rime/lua/coxhup.lua
+  读取 schema 配置；调用 Lua C 模块和 C ABI
         ↓
 Rust coxhup 核心
-  完整候选、预测候选、前缀候选、用户记忆读取
+  完整候选、预测候选、前缀候选、用户记忆读取、LM 打分
 ```
 
 - Rime 不负责我们的逐字可选形码和用户库语义；
@@ -59,28 +59,27 @@ text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base <LF>
 
 `data_dir` 固定使用 `base_table.tsv`、`char_freq.tsv`、`word_lexicon.tsv`，可选 `prefix_tree.bin`；`user_memory_path` 为空时使用 `data_dir/user_memory.tsv`。
 
-## C++ translator
+## Lua translator
 
-- 模块名：`coxhup`；
-- 组件名：`coxhup_translator`；
-- schema 使用 `coxhup_translator@coxhup`，配置段为 `coxhup`；
-- 配置字段：`data_dir`、`user_memory`，也可用 `COXHUP_DATA_DIR`、`COXHUP_USER_MEMORY` 覆盖；
-- 每条 TSV 记录构造 `CoxhupCandidate`（`SimpleCandidate` 子类）：
+- Lua translator 模块：`coxhup-rime/lua/coxhup.lua`；
+- 原生模块：`coxhup_bridge.dll`，动态加载 `coxhup.dll`；
+- schema 使用 `lua_translator@coxhup_translator`，配置段为 `coxhup`；
+- 每条 TSV 记录构造 Rime `Candidate`：
   - text = candidate.text；
   - end = segment.start + consumed；
   - comment = `(hint)`；
   - type = `coxhup`；
-  - 子类保留 segments、base、predicted、consumed、rank，供上屏学习；
-- 光标位置由 Rime context 的 `caret_pos()` 转成当前 segment 内位置；
+  - Lua 状态保留 segments、base、predicted、consumed、rank，供上屏学习；
+- 光标位置从 Rime context 的 `caret_pos()` 转成当前 segment 内位置；
 - `consumed` 用于 Rime 的前缀/分段选择；
-- 连接 context 的 `commit_notifier`，收集已选中的 coxhup candidate，调用
-  `coxhup_learn_commit` 回写两级用户库。
+- 连接 context 的 `select_notifier`/`commit_notifier`，收集选中候选和跳过候选，
+  调用 `coxhup_learn_commit`/`coxhup_learn_rejection` 回写两级用户库。
 
 ## 测试
 
 - Rust 单元测试验证 C ABI 打开、查询、释放和关闭；
 - Windows 冒烟程序 `rime-coxhup/test/ffi_smoke.cc` 用 `LoadLibrary` 验证 DLL 导出；
-- C++ translator 使用 librime 私有头文件做语法检查。
+- `rime-coxhup/tools/rime_regression.cc` 使用真实 Weasel `rime.dll` 和 Lua 桥做回归。
 
 ## 语言模型接入
 
@@ -113,9 +112,9 @@ double-array，不依赖 Rime 的内部 Grammar 对象：
 
 ## 已知限制
 
-- Lua 路线的查询和上屏学习已经验证；C++ 路线的 commit notifier 仍作为后续插件方案保留；
 - Lua 路线依赖 Weasel 内置的 `lua_translator`/Lua 5.4，并需要随平台发布 `coxhup_bridge.dll`；
 - Lua 首次打开 Rust 会话会加载词表和前缀树，当前约数百毫秒，之后复用 session；
-- C++ translator 在 Windows 上的外部 DLL 动态加载仍有 TODO，需要自定义 Weasel 构建或后续静态接入；
-- 占位 `table_translator` 方案已移除，当前 `coxhup-rime` 使用 Lua 路线；
-- 当前 schema 使用开发机绝对路径，发布 recipe 前需要改为安装目录或相对路径。
+- 早期 C++ translator 方案已移除；
+- 开发用 `coxhup-rime/coxhup.schema.yaml` 使用绝对路径，发布包使用
+  `coxhup-package.schema.yaml` 的相对路径；
+- 负反馈当前是选择排名推断，不是显式翻页/删除事件。

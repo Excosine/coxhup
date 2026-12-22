@@ -2,8 +2,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use coxhup::ui::VirtualIme;
+mod support;
+
 use coxhup::{Backend, Decoder, LearningRecord, LearningSelection};
+use support::{VirtualIme, PAGE_SIZE};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_coxhup")
@@ -346,7 +348,7 @@ fn real_decoder_two_step_composition_and_prediction() {
         .position(|c| c.text == "神")
         .expect("prefix candidate 神");
     assert_eq!(candidates[shen].consumed, 3);
-    assert!(shen < coxhup::ui::PAGE_SIZE);
+    assert!(shen < PAGE_SIZE);
     ime.select(&decoder, shen);
     assert_eq!(ime.composition(), "神");
     assert_eq!(ime.buffer(), "li");
@@ -358,7 +360,7 @@ fn real_decoder_two_step_composition_and_prediction() {
         .position(|c| c.text == "里")
         .expect("candidate 里");
     assert_eq!(candidates[li].consumed, 2);
-    assert!(li < coxhup::ui::PAGE_SIZE);
+    assert!(li < PAGE_SIZE);
     ime.select(&decoder, li);
     assert_eq!(ime.composition(), "");
     assert_eq!(ime.buffer(), "");
@@ -454,10 +456,10 @@ fn prefix_selection_composes_soft_pruned_multiword() {
         .iter()
         .position(|x| x.text == "守住")
         .expect("prefix candidate 守住");
-    while ime.page() < shou / coxhup::ui::PAGE_SIZE {
+    while ime.page() < shou / PAGE_SIZE {
         assert!(ime.next_page(&decoder));
     }
-    ime.select(&decoder, shou % coxhup::ui::PAGE_SIZE);
+    ime.select(&decoder, shou % PAGE_SIZE);
     assert_eq!(ime.composition(), "守住");
     assert_eq!(ime.buffer(), "ddtu");
     let c = ime.candidates(&decoder);
@@ -465,10 +467,10 @@ fn prefix_selection_composes_soft_pruned_multiword() {
         .iter()
         .position(|x| x.text == "歹徒")
         .expect("candidate 歹徒");
-    while ime.page() < dai / coxhup::ui::PAGE_SIZE {
+    while ime.page() < dai / PAGE_SIZE {
         assert!(ime.next_page(&decoder));
     }
-    ime.select(&decoder, dai % coxhup::ui::PAGE_SIZE);
+    ime.select(&decoder, dai % PAGE_SIZE);
     assert_eq!(ime.committed(), "守住歹徒");
     {
         let memory = decoder.user_memory();
@@ -525,10 +527,10 @@ fn half_syllable_prediction_is_context_independent() {
         .iter()
         .position(|c| c.text == "神")
         .expect("prefix candidate 神");
-    while ime.page() < shen / coxhup::ui::PAGE_SIZE {
+    while ime.page() < shen / PAGE_SIZE {
         assert!(ime.next_page(&decoder));
     }
-    ime.select(&decoder, shen % coxhup::ui::PAGE_SIZE);
+    ime.select(&decoder, shen % PAGE_SIZE);
     assert_eq!(ime.composition(), "神");
     assert_eq!(ime.buffer(), "l");
 
