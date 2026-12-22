@@ -78,7 +78,8 @@ Rust 核心、FFI 和测试仍可通过 TSV 加载小夹具。
 - 词表加载结果、排序和候选行为保持不变；
 - 继续校验词表与前缀树的 `base_hash`；
 - 用户记忆、LM、Lua/Rime 接口不变；
-- 打包时包含 `lexicon.bin`。
+- 发布包只包含 `lexicon.bin`，不包含 `word_lexicon.tsv` 和 `prefix_tree.bin`；
+- 开发目录仍保留 TSV 和前缀树，用于构建、测试和回退。
 
 ## 验证
 

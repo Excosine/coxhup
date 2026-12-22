@@ -32,7 +32,7 @@ Copy-Item $rustDll (Join-Path $userDir 'lua') -Force
 Copy-Item $bridgeDll (Join-Path $userDir 'lua') -Force
 Copy-Item $memoryExe $userDir -Force
 
-foreach ($name in @('base_table.tsv', 'char_freq.tsv', 'word_lexicon.tsv', 'prefix_tree.bin', 'lexicon.bin')) {
+foreach ($name in @('base_table.tsv', 'char_freq.tsv', 'lexicon.bin')) {
   $source = Join-Path $repo (Join-Path 'data' $name)
   if (-not (Test-Path $source)) {
     throw "missing data file $source"
