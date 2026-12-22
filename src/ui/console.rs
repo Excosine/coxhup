@@ -231,9 +231,6 @@ fn run_loop(backend: &dyn Backend, in_handle: *mut c_void) -> Result<(), String>
             continue;
         }
         let code = key.u_char;
-        if code == 0 {
-            continue;
-        }
         // Ctrl+C：正常退出并恢复终端。
         if code == 0x03 {
             break;
@@ -241,6 +238,20 @@ fn run_loop(backend: &dyn Backend, in_handle: *mut c_void) -> Result<(), String>
         let ctrl = key.dw_control_key_state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) != 0;
         let alt = key.dw_control_key_state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0;
         if ctrl || alt {
+            continue;
+        }
+        if code == 0 {
+            // 方向键没有 Unicode 字符；对齐 Rime 默认的字符级左右移动。
+            match key.w_virtual_key_code {
+                0x25 => {
+                    ime.move_left();
+                }
+                0x27 => {
+                    ime.move_right();
+                }
+                _ => continue,
+            }
+            draw(&ime, backend)?;
             continue;
         }
 

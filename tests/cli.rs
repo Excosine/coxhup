@@ -69,7 +69,7 @@ fn single_char_lists_and_narrowing() {
     assert!(out.contains(" 1. 比如  (n)"), "output:\n{out}");
     assert!(out.contains(" 2. 俾\n"), "output:\n{out}");
     assert!(out.contains(" 3. 必入  (p)"), "output:\n{out}");
-    assert!(out.contains(" 4. 比  (b)"), "output:\n{out}");
+    assert!(out.contains(" 4. 比\n"), "output:\n{out}");
     assert!(out.contains("共 71 个候选"), "output:\n{out}");
 }
 
@@ -80,7 +80,7 @@ fn word_segmentation_with_prefix_candidates() {
     // 其后附带两步组词用的前缀候选（lm 的单字）。
     assert!(out.contains(" 1. 连绵  (s)"), "output:\n{out}");
     assert!(out.contains(" 2. 脸面  (a)"), "output:\n{out}");
-    assert!(out.contains(" 3. 连  (z)"), "output:\n{out}");
+    assert!(out.contains(" 3. 连\n"), "output:\n{out}");
     assert!(
         out.contains("共 31 个候选（显示前 20 个）"),
         "output:\n{out}"
@@ -97,7 +97,7 @@ fn word_segmentation_with_prefix_candidates() {
 fn five_key_input_is_not_rejected_by_frontend() {
     let out = run_cli("bibib\n", &[]);
     assert!(out.contains(" 1. 比比  (b)"), "output:\n{out}");
-    assert!(out.contains(" 2. 比  (b)"), "output:\n{out}");
+    assert!(out.contains(" 2. 比\n"), "output:\n{out}");
     assert!(
         out.contains("共 70 个候选（显示前 20 个）"),
         "output:\n{out}"
@@ -108,7 +108,7 @@ fn five_key_input_is_not_rejected_by_frontend() {
 fn multi_word_candidates() {
     let out = run_cli("birubiru\n", &[]);
     assert!(out.contains(" 1. 比如比如  (n)"), "output:\n{out}");
-    assert!(out.contains(" 5. 比如  (n)"), "output:\n{out}");
+    assert!(out.contains(" 5. 比如\n"), "output:\n{out}");
     assert!(out.contains("共 7 个候选"), "output:\n{out}");
 }
 
@@ -119,7 +119,7 @@ fn prefix_candidates_allow_two_step_composition() {
         out,
         concat!(
             " 1. 神  (u)\n 2. 身  (p)\n共 2 个候选\n",
-            " 1. 神力  (v)\n 2. 身历  (i)\n 3. 神  (u)\n 4. 身  (p)\n共 4 个候选\n"
+            " 1. 神力  (v)\n 2. 身历  (i)\n 3. 神\n 4. 身\n共 4 个候选\n"
         )
     );
 }
@@ -133,7 +133,7 @@ fn half_typed_pinyin_prediction() {
     );
     assert!(
         out.contains(
-            " 1. 权利  (i)\n 2. 权力  (i)\n 3. 权略  (t)\n 4. 权量  (l)\n 5. 权  (y)\n 6. 棬  (v)\n共 6 个候选"
+            " 1. 权利  (i)\n 2. 权力  (i)\n 3. 权略  (t)\n 4. 权量  (l)\n 5. 权\n 6. 棬\n共 6 个候选"
         ),
         "output:\n{out}"
     );
@@ -194,11 +194,76 @@ fn multi_marker_and_unified_hints() {
     assert_eq!(
         out,
         concat!(
-            " 1. 权利  (h)\n 2. 权力  (v)\n 3. 权  (y)\n 4. 棬  (v)\n共 4 个候选\n",
-            " 1. 权力  (p)\n 2. 权  (y)\n 3. 棬  (v)\n共 3 个候选\n",
-            " 1. 权利  (d)\n 2. 权  (y)\n 3. 棬  (v)\n共 3 个候选\n"
+            " 1. 权利  (h)\n 2. 权力  (v)\n 3. 权\n 4. 棬\n共 4 个候选\n",
+            " 1. 权力  (p)\n 2. 权\n 3. 棬\n共 3 个候选\n",
+            " 1. 权利  (d)\n 2. 权\n 3. 棬\n共 3 个候选\n"
         )
     );
+}
+
+#[test]
+fn hints_follow_caret_position() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let mut ime = VirtualIme::new();
+    for ch in "hxru".chars() {
+        ime.push_char(ch);
+    }
+    assert_eq!(ime.caret(), 4);
+
+    // 光标在末尾：话是消费 hx 的前缀候选，最后一个字不在光标前，不能提示 y。
+    let candidates = ime.candidates(&decoder);
+    let hua = candidates
+        .iter()
+        .find(|c| c.text == "话")
+        .expect("prefix candidate 话");
+    assert_eq!(hua.consumed, 2);
+    assert_eq!(hua.hint, None);
+    let huaren = candidates
+        .iter()
+        .find(|c| c.text == "划入")
+        .expect("full candidate 划入");
+    assert_eq!(huaren.consumed, 4);
+    assert_eq!(huaren.hint.as_deref(), Some("p"));
+
+    // 光标移到 hx 后面：话的最后一个字现在正好在光标前，提示 y 才有效。
+    assert!(ime.move_left());
+    assert!(ime.move_left());
+    assert_eq!(ime.caret(), 2);
+    let candidates = ime.candidates(&decoder);
+    let hua = candidates
+        .iter()
+        .find(|c| c.text == "话")
+        .expect("prefix candidate 话");
+    assert_eq!(hua.hint.as_deref(), Some("y"));
+    // 光标前是划/华，完整候选即使还有后面的“入”，也提示当前字的下一形码键。
+    let hua_char = candidates
+        .iter()
+        .find(|c| c.text == "华")
+        .expect("full candidate 华");
+    assert_eq!(hua_char.hint.as_deref(), Some("r"));
+    let huaren = candidates
+        .iter()
+        .find(|c| c.text == "划入")
+        .expect("full candidate 划入");
+    assert_eq!(huaren.hint.as_deref(), Some("g"));
+    assert!(
+        ime.render(&decoder).contains(">hx‸ru\n"),
+        "render:\n{}",
+        ime.render(&decoder)
+    );
+
+    // 光标处输入提示键，话保持为候选；输入缓冲变成 hxyru。
+    ime.push_char('y');
+    assert_eq!(ime.buffer(), "hxyru");
+    assert_eq!(ime.caret(), 3);
+    assert!(ime.candidates(&decoder).iter().any(|c| c.text == "话"));
 }
 
 #[test]

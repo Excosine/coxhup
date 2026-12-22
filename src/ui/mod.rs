@@ -29,11 +29,13 @@ pub struct CompositionRecord {
 /// 语义对齐 Rime 的 `express_editor`：选中只消费部分输入的候选时，先暂存到组合区，
 /// 保留剩余输入继续选；输入全部消费后才整体上屏。
 /// 前端不限制输入：不校验字符、不限制长度、不做大小写转换；
-/// 它只保存输入、把缓冲原样交给 `Backend`、展示后端返回的候选，并按后端给出的
-/// `consumed` 扣除缓冲。
+/// 它只保存输入和光标、把缓冲与光标原样交给 `Backend`、展示后端返回的候选，
+/// 并按后端给出的 `consumed` 扣除缓冲。
 #[derive(Debug, Clone, Default)]
 pub struct VirtualIme {
     buffer: String,
+    /// 输入缓冲内的字节偏移，落在字符边界上；候选项提示以它为准。
+    caret: usize,
     page: usize,
     committed: String,
     /// 已选但尚未上屏的组合文本（Rime preedit 中已转换的部分）。
@@ -55,6 +57,11 @@ impl VirtualIme {
         &self.buffer
     }
 
+    /// 当前光标位置（输入缓冲内的字节偏移）。
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
     pub fn committed(&self) -> &str {
         &self.committed
     }
@@ -73,28 +80,66 @@ impl VirtualIme {
         &self.records
     }
 
-    /// 追加一个字符到缓冲（原样保存，不做校验或截断）。
+    /// 在光标处插入字符（原样保存，不做校验或截断）。
     pub fn push_char(&mut self, c: char) {
-        self.buffer.push(c);
+        self.buffer.insert(self.caret, c);
+        self.caret += c.len_utf8();
         self.page = 0;
     }
 
-    pub fn backspace(&mut self) -> bool {
-        if self.buffer.pop().is_some() {
-            self.page = 0;
-            true
-        } else {
-            false
+    /// 光标左移一个字符。
+    pub fn move_left(&mut self) -> bool {
+        if self.caret == 0 {
+            return false;
         }
+        let prev = self.buffer[..self.caret]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        self.caret = prev;
+        true
+    }
+
+    /// 光标右移一个字符。
+    pub fn move_right(&mut self) -> bool {
+        if self.caret >= self.buffer.len() {
+            return false;
+        }
+        let len = self.buffer[self.caret..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(0);
+        self.caret += len;
+        true
+    }
+
+    /// 删除光标前的一个字符。
+    pub fn backspace(&mut self) -> bool {
+        if self.caret == 0 {
+            return false;
+        }
+        let prev = self.buffer[..self.caret]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        self.buffer.drain(prev..self.caret);
+        self.caret = prev;
+        self.page = 0;
+        true
     }
 
     pub fn clear_buffer(&mut self) -> bool {
         let changed = !self.buffer.is_empty()
+            || self.caret != 0
             || self.page != 0
             || !self.composing.is_empty()
             || !self.selections.is_empty()
             || !self.input_origin.is_empty();
         self.buffer.clear();
+        self.caret = 0;
         self.composing.clear();
         self.selections.clear();
         self.input_origin.clear();
@@ -102,9 +147,9 @@ impl VirtualIme {
         changed
     }
 
-    /// 把当前缓冲原样发送给后端，拿回候选。
+    /// 把当前缓冲和光标位置原样发送给后端，拿回候选。
     pub fn candidates(&self, backend: &dyn Backend) -> Vec<Candidate> {
-        backend.candidates(&self.buffer)
+        backend.candidates_at(&self.buffer, self.caret)
     }
 
     fn page_count(&self, total: usize) -> usize {
@@ -149,6 +194,7 @@ impl VirtualIme {
         });
         self.composing.push_str(&candidate.text);
         self.buffer.drain(..consumed);
+        self.caret = self.caret.saturating_sub(consumed);
         self.page = 0;
 
         if self.buffer.is_empty() {
@@ -169,11 +215,17 @@ impl VirtualIme {
         let mut s = String::new();
         s.push_str("coxhup 虚拟输入法（未绑定系统）\n");
         s.push_str(
-            "字符输入 | 空格/回车 首选 | 1-9 选择 | 0 第10个 | [ ] 翻页 | 退格 删键 | Esc 清空 | Ctrl+C 退出\n",
+            "字符输入 | ←/→ 移动光标 | 空格/回车 首选 | 1-9 选择 | 0 第10个 | [ ] 翻页 | 退格 删键 | Esc 清空 | Ctrl+C 退出\n",
         );
         s.push('\n');
         s.push_str(&format!("已上屏: {}\n", self.committed));
-        s.push_str(&format!(">{}{}\n", self.composing, self.buffer));
+        let mut preedit = format!("{}{}", self.composing, self.buffer);
+        if self.caret < self.buffer.len() {
+            // 光标不在末尾时用软光标标出位置（对齐 Rime 的 non-inline preedit 提示）。
+            let offset = self.composing.len() + self.caret;
+            preedit.insert_str(offset, "‸");
+        }
+        s.push_str(&format!(">{preedit}\n"));
 
         let candidates = self.candidates(backend);
         let total = candidates.len();
@@ -267,6 +319,30 @@ mod tests {
         assert!(ime.clear_buffer());
         assert_eq!(ime.buffer(), "");
         assert!(!ime.clear_buffer());
+    }
+
+    #[test]
+    fn cursor_moves_and_marks_preedit() {
+        let backend = FakeBackend::new("", Vec::new());
+        let mut ime = VirtualIme::new();
+        for c in "hxru".chars() {
+            ime.push_char(c);
+        }
+        assert_eq!(ime.caret(), 4);
+        assert!(ime.move_left());
+        assert!(ime.move_left());
+        assert_eq!(ime.caret(), 2);
+        let out = ime.render(&backend);
+        assert!(out.contains(">hx‸ru\n"), "render:\n{out}");
+
+        ime.push_char('y');
+        assert_eq!(ime.buffer(), "hxyru");
+        assert_eq!(ime.caret(), 3);
+        assert!(ime.backspace());
+        assert_eq!(ime.buffer(), "hxru");
+        assert_eq!(ime.caret(), 2);
+        assert!(ime.clear_buffer());
+        assert_eq!(ime.caret(), 0);
     }
 
     #[test]

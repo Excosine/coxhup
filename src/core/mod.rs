@@ -295,9 +295,16 @@ pub struct Candidate {
     pub predicted: Option<String>,
 }
 
-/// 前端到后端的唯一接口：把当前输入原样交给后端，拿回候选。
+/// 前端到后端的接口：把当前输入和光标位置交给后端，拿回候选。
 pub trait Backend {
     fn candidates(&self, input: &str) -> Vec<Candidate>;
+
+    /// 带光标位置的候选查询。`caret` 是输入中的字节偏移，且应落在字符边界。
+    /// 简单后端可以不关心光标；需要裁剪提示的后端覆盖这个方法。
+    fn candidates_at(&self, input: &str, caret: usize) -> Vec<Candidate> {
+        let _ = caret;
+        self.candidates(input)
+    }
 }
 
 #[cfg(test)]

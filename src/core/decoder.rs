@@ -61,30 +61,36 @@ pub struct Decoder {
     word_log_total: f64,
 }
 
+/// 候选拼写中一个字结束的位置。`pinyin_end..char_end` 是这个字已经输入的
+/// 形码前缀区间；光标落在 `pinyin_end..=char_end` 时可以继续补该字的形码。
+#[derive(Debug, Clone)]
+struct HintSpan {
+    pinyin_end: usize,
+    char_end: usize,
+    ch: char,
+}
+
 #[derive(Debug, Clone)]
 struct TokenOption {
     end: usize,
     text: String,
     char_len: usize,
     score: f64,
-    last_char: char,
-    last_marker_p: u8,
+    spans: Vec<HintSpan>,
 }
 
 #[derive(Debug, Clone)]
 struct PartialPath {
     score: f64,
     text: String,
-    last_char: Option<char>,
-    last_marker_p: u8,
+    spans: Vec<HintSpan>,
 }
 
 #[derive(Debug, Clone)]
 struct CandidatePath {
     text: String,
     score: f64,
-    last_char: char,
-    last_marker_p: u8,
+    spans: Vec<HintSpan>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +131,10 @@ impl Decoder {
     }
 
     pub fn query(&self, input: &str) -> Vec<Candidate> {
+        self.query_at(input, usize::MAX)
+    }
+
+    pub fn query_at(&self, input: &str, caret: usize) -> Vec<Candidate> {
         let normalized = input.to_ascii_lowercase();
         if normalized.is_empty()
             || normalized.len() > self.config.max_input_len
@@ -132,10 +142,11 @@ impl Decoder {
         {
             return Vec::new();
         }
-        self.query_normalized(&normalized)
+        let caret = caret.min(normalized.len());
+        self.query_normalized(&normalized, caret)
     }
 
-    fn query_normalized(&self, s: &str) -> Vec<Candidate> {
+    fn query_normalized(&self, s: &str, caret: usize) -> Vec<Candidate> {
         let mut cache: HashMap<String, Vec<CandidatePath>> = HashMap::new();
         let full = self.decode_complete(s);
         cache.insert(s.to_string(), full.clone());
@@ -164,12 +175,16 @@ impl Decoder {
         let mut seen: HashSet<String> = HashSet::new();
 
         if !full.is_empty() {
-            for candidate in self.candidates_from_paths(&full, s.len(), None) {
+            for candidate in self.candidates_from_paths(&full, s.len(), None, caret) {
                 push_unique(&mut out, &mut seen, candidate);
             }
         } else {
             for prediction in predictions {
-                let hint = Some(prediction.key.clone());
+                let hint = if caret == s.len() {
+                    Some(prediction.key.clone())
+                } else {
+                    None
+                };
                 let candidate = Candidate {
                     text: prediction.text,
                     hint,
@@ -181,7 +196,7 @@ impl Decoder {
         }
 
         if let Some((len, paths)) = prefix {
-            for candidate in self.candidates_from_paths(&paths, len, None) {
+            for candidate in self.candidates_from_paths(&paths, len, None, caret) {
                 push_unique(&mut out, &mut seen, candidate);
             }
         }
@@ -395,27 +410,41 @@ impl Decoder {
         paths: &[CandidatePath],
         consumed: usize,
         predicted: Option<&str>,
+        caret: usize,
     ) -> Vec<Candidate> {
+        // 提示只在候选拼写中“光标前的最后一个字”正好可以继续补形码时给出：
+        // 提示键会插在光标处，必须仍是该字当前形码前缀的下一个键。
         paths
             .iter()
             .map(|path| Candidate {
                 text: path.text.clone(),
                 hint: predicted
                     .map(str::to_string)
-                    .or_else(|| self.next_shape_hint(path)),
+                    .or_else(|| self.hint_for_path_at(path, caret)),
                 consumed,
                 predicted: predicted.map(str::to_string),
             })
             .collect()
     }
 
-    /// 提示统一为“候选自身剩余编码的下一个键”：输入它之后该候选仍会留在
-    /// 当前候选列表中。普通候选看最后一个字剩余的形码前缀；预测候选的提示
-    /// 由调用方直接使用补出的音码键。
-    fn next_shape_hint(&self, path: &CandidatePath) -> Option<String> {
-        let info = self.chars.get(path.last_char)?;
-        let start = path.last_marker_p as usize;
-        info.shape[start..].chars().next().map(|ch| ch.to_string())
+    /// 在候选已经输入的字中查找光标前最后一个字：
+    /// - 光标落在该字的 `[双拼结束, 形码结束]` 区间内，且该字还有下一个形码键，
+    ///   就提示它（即使候选后面还有别的字已经输入）；
+    /// - 光标在双拼中间、已超过候选消费范围、或形码已完整，则没有提示。
+    fn hint_for_path_at(&self, path: &CandidatePath, caret: usize) -> Option<String> {
+        for span in &path.spans {
+            if caret >= span.pinyin_end && caret <= span.char_end {
+                let offset = caret - span.pinyin_end;
+                let info = self.chars.get(span.ch)?;
+                return info
+                    .shape
+                    .get(offset..)?
+                    .chars()
+                    .next()
+                    .map(|ch| ch.to_string());
+            }
+        }
+        None
     }
 
     fn char_score(&self, info: &CharInfo) -> f64 {
@@ -463,8 +492,11 @@ impl Decoder {
                         text: info.ch.to_string(),
                         char_len: 1,
                         score: self.char_score(info) + self.marker_prior(p, true),
-                        last_char: info.ch,
-                        last_marker_p: if p > 0 { p } else { 0 },
+                        spans: vec![HintSpan {
+                            pinyin_end: pos + 2,
+                            char_end: end,
+                            ch: info.ch,
+                        }],
                     });
                 }
             }
@@ -516,10 +548,8 @@ impl Decoder {
                     continue;
                 }
                 let mut valid = true;
+                let mut spans = Vec::with_capacity(m);
                 for (i, &p) in marker_lens.iter().enumerate() {
-                    if p == 0 {
-                        continue;
-                    }
                     let Some(ch) = word.text.chars().nth(i) else {
                         valid = false;
                         break;
@@ -528,23 +558,23 @@ impl Decoder {
                         valid = false;
                         break;
                     };
-                    let start = marker_starts[i];
-                    if !info
-                        .shape
-                        .as_bytes()
-                        .starts_with(&bytes[start..start + p as usize])
+                    let marker_start = marker_starts[i];
+                    if p > 0
+                        && !info
+                            .shape
+                            .as_bytes()
+                            .starts_with(&bytes[marker_start..marker_start + p as usize])
                     {
                         valid = false;
                         break;
                     }
+                    spans.push(HintSpan {
+                        pinyin_end: marker_start,
+                        char_end: marker_start + p as usize,
+                        ch,
+                    });
                 }
                 if !valid {
-                    continue;
-                }
-                let Some(last_ch) = word.text.chars().last() else {
-                    continue;
-                };
-                if self.chars.get(last_ch).is_none() {
                     continue;
                 }
                 let mut score = self.word_score(word.weight);
@@ -556,8 +586,7 @@ impl Decoder {
                     text: word.text.clone(),
                     char_len: m,
                     score,
-                    last_char: last_ch,
-                    last_marker_p: marker_lens[m - 1],
+                    spans,
                 });
             }
             return;
@@ -610,8 +639,7 @@ impl Decoder {
         dp[0][0].push(PartialPath {
             score: 0.0,
             text: String::new(),
-            last_char: None,
-            last_marker_p: 0,
+            spans: Vec::new(),
         });
 
         for pos in 0..l {
@@ -655,11 +683,12 @@ impl Decoder {
                         let mut text = String::with_capacity(path.text.len() + tok.text.len());
                         text.push_str(&path.text);
                         text.push_str(&tok.text);
+                        let mut spans = path.spans.clone();
+                        spans.extend_from_slice(&tok.spans);
                         dest.push(PartialPath {
                             score: path.score + tok.score,
                             text,
-                            last_char: Some(tok.last_char),
-                            last_marker_p: tok.last_marker_p,
+                            spans,
                         });
                     }
                 }
@@ -686,14 +715,13 @@ impl Decoder {
             if !seen.insert(path.text.clone()) {
                 continue;
             }
-            let Some(last_char) = path.last_char else {
+            if path.spans.is_empty() {
                 continue;
-            };
+            }
             out.push(CandidatePath {
                 text: path.text,
                 score: path.score,
-                last_char,
-                last_marker_p: path.last_marker_p,
+                spans: path.spans,
             });
             if out.len() >= self.config.max_candidates {
                 break;
@@ -706,6 +734,10 @@ impl Decoder {
 impl Backend for Decoder {
     fn candidates(&self, input: &str) -> Vec<Candidate> {
         self.query(input)
+    }
+
+    fn candidates_at(&self, input: &str, caret: usize) -> Vec<Candidate> {
+        self.query_at(input, caret)
     }
 }
 
@@ -845,11 +877,19 @@ mod tests {
         let lianmian2 = find(&c, "脸面");
         assert_eq!(lianmian2.consumed, 3);
         assert_eq!(lianmian2.predicted.as_deref(), Some("m"));
-        // 同时保留前缀候选。
+        // 同时保留前缀候选。光标在末尾时，前缀候选不能提示（继续输入不会保持它）。
         let lian = find(&c, "连");
         assert_eq!(lian.consumed, 2);
         assert_eq!(lian.predicted, None);
-        assert_eq!(lian.hint.as_deref(), Some("z"));
+        assert_eq!(lian.hint, None);
+        // 光标移到前缀末尾（lmm 的前两键）后，提示才有效。
+        let at_prefix = d.candidates_at("lmm", 2);
+        assert_eq!(find(&at_prefix, "连").hint.as_deref(), Some("z"));
+        // 光标在完整词内部时，提示属于光标前那个字，而不是候选最后一个字。
+        let at_inner = d.candidates_at("lmmm", 2);
+        assert_eq!(find(&at_inner, "连绵").hint.as_deref(), Some("z"));
+        assert_eq!(find(&at_inner, "脸面").hint.as_deref(), Some("o"));
+        assert_eq!(find(&at_inner, "连").hint.as_deref(), Some("z"));
     }
 
     #[test]
