@@ -57,7 +57,7 @@ void coxhup_close(CoxhupSession* session);
 text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base <LF>
 ```
 
-`data_dir` 固定使用 `base_table.tsv`、`char_freq.tsv`、`word_lexicon.tsv`，可选 `prefix_tree.bin`；`user_memory_path` 为空时使用 `data_dir/user_memory.tsv`。
+`data_dir` 使用 `base_table.tsv`、`char_freq.tsv`，以及 `lexicon.bin`（优先）或回退的 `word_lexicon.tsv`；`user_memory_path` 为空时使用 `data_dir/user_memory.tsv`。前缀树已移除。
 
 ## Lua translator
 

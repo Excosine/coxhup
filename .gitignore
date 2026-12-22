@@ -1,7 +1,6 @@
 /upstream/
 /target/
 /.idea/
-/data/prefix_tree.bin
 /data/lexicon.bin
 /data/user_memory.tsv
 tmp_*

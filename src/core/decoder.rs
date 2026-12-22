@@ -172,7 +172,6 @@ impl Decoder {
             char_freq,
             lexicon,
             None,
-            None,
             DecoderConfig::default(),
         )
     }
@@ -183,23 +182,19 @@ impl Decoder {
         lexicon: &Path,
         config: DecoderConfig,
     ) -> Result<Self, TableError> {
-        Self::load_with_index(base_table, char_freq, lexicon, None, None, config)
+        Self::load_with_index(base_table, char_freq, lexicon, None, config)
     }
 
-    /// 正式加载入口：前缀树和用户记忆都是可选文件；词表/字表仍是 TSV。
+    /// TSV 回退加载入口：用户记忆可选，词表/字表为 TSV。
     pub fn load_with_index(
         base_table: &Path,
         char_freq: &Path,
         lexicon: &Path,
-        tree_path: Option<&Path>,
         user_path: Option<&Path>,
         config: DecoderConfig,
     ) -> Result<Self, TableError> {
         let chars = CharTable::load(base_table, char_freq)?;
-        let lexicon = match tree_path {
-            Some(path) => Lexicon::load_with_tree(lexicon, path)?,
-            None => Lexicon::load(lexicon)?,
-        };
+        let lexicon = Lexicon::load(lexicon)?;
         let user = match user_path {
             Some(path) => UserMemory::load(path)?,
             None => UserMemory::default(),
@@ -213,20 +208,16 @@ impl Decoder {
         ))
     }
 
-    /// 发布加载入口：使用紧凑词表 `lexicon.bin`，可选挂载前缀树。
+    /// 发布加载入口：使用紧凑词表 `lexicon.bin`。
     pub fn load_with_compact(
         base_table: &Path,
         char_freq: &Path,
         lexicon_bin: &Path,
-        tree_path: Option<&Path>,
         user_path: Option<&Path>,
         config: DecoderConfig,
     ) -> Result<Self, TableError> {
         let chars = CharTable::load(base_table, char_freq)?;
-        let lexicon = match tree_path {
-            Some(path) => Lexicon::load_compact_with_tree(lexicon_bin, path)?,
-            None => Lexicon::load_compact(lexicon_bin)?,
-        };
+        let lexicon = Lexicon::load_compact(lexicon_bin)?;
         let user = match user_path {
             Some(path) => UserMemory::load(path)?,
             None => UserMemory::default(),

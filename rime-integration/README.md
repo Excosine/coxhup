@@ -42,20 +42,19 @@ target\release\coxhup.dll.lib
 发布词表需要用构建工具打包成紧凑格式：
 
 ```powershell
-cargo run --release --bin build_tree
+cargo run --release --bin build_lexicon
 ```
 
-会同时生成：
+会生成：
 
 ```text
-data\prefix_tree.bin
 data\lexicon.bin
 ```
 
-Rime FFI 优先加载 `lexicon.bin`，发布路径不再加载 `prefix_tree.bin`；缺少
-`lexicon.bin` 时才回退加载 `word_lexicon.tsv` 和前缀树。查询使用精确基础码哈希索引、
-按长度分组索引和有序基础码前缀查找，长输入延迟与树路径基本相当。精简后的 Rust
-核心常驻内存约 55MB。发布包只带 `lexicon.bin`，不带 TSV 和前缀树。
+Rime FFI 优先加载 `lexicon.bin`；缺少 `lexicon.bin` 时回退加载
+`word_lexicon.tsv`。查询使用精确基础码哈希索引、按长度分组索引和有序基础码
+前缀查找，长输入延迟与旧树路径基本相当。精简后的 Rust 核心常驻内存约 55MB。
+发布包只带 `lexicon.bin`，不带 TSV。
 
 Lua C 模块需要 Lua 5.4 头文件和从当前 `rime.dll` 导出的 Lua import library。
 当前开发环境使用：

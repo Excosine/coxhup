@@ -12,9 +12,9 @@ typedef struct CoxhupSession CoxhupSession;
 /*
  * Open a coxhup decoder from data_dir.
  *
- * data_dir must contain base_table.tsv, char_freq.tsv, word_lexicon.tsv;
- * prefix_tree.bin and user_memory.tsv are optional.  If user_memory_path is
- * NULL, data_dir/user_memory.tsv is used.
+ * data_dir must contain base_table.tsv and char_freq.tsv, plus either
+ * lexicon.bin (preferred) or word_lexicon.tsv. user_memory.tsv is optional.
+ * If user_memory_path is NULL, data_dir/user_memory.tsv is used.
  */
 CoxhupSession* coxhup_open(const char* data_dir, const char* user_memory_path);
 void coxhup_close(CoxhupSession* session);

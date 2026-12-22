@@ -50,11 +50,9 @@ struct TrieNode {
 
 ### 构建与加载
 
-- `build_tree` 是独立的发布构建工具：
-  `cargo run --release --bin build_tree -- --lexicon data/word_lexicon.tsv --out data/prefix_tree.bin`
+- 历史设计中的前缀树构建已移除；现在由 `build_lexicon` 生成 `data/lexicon.bin`。
 - 构建产物带 magic、版本、节点数、基础码数、基础码 hash。
-- 运行时不构建树；`coxhup` 默认读取 `data/prefix_tree.bin`，不存在时回退到内存构建（开发/测试路径）。
-- 词表/字表仍是 TSV；树文件只缓存基础前缀结构。发布时由构建流水线先运行 `build_tree`。
+- 运行时不读取也不构建前缀树；紧凑词表的精确/前缀/长度查询由内存索引完成。
 - 词条长度由数据生成工具放宽到 2–8；`Lexicon` 也接受 2–8 字词。
 
 ### 树与形码的分工

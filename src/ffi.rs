@@ -18,10 +18,10 @@ pub struct CoxhupSession {
 
 /// Open a decoder session from a data directory.
 ///
-/// Expected files in `data_dir`: `base_table.tsv`, `char_freq.tsv`,
-/// `word_lexicon.tsv`; optional `prefix_tree.bin` and `user_memory.tsv`.
-/// `user_memory_path` may be null, in which case `data_dir/user_memory.tsv`
-/// is used.
+/// Expected files in `data_dir`: `base_table.tsv`, `char_freq.tsv`, and
+/// either `lexicon.bin` (preferred) or `word_lexicon.tsv`; optional
+/// `user_memory.tsv`. `user_memory_path` may be null, in which case
+/// `data_dir/user_memory.tsv` is used.
 #[no_mangle]
 pub extern "C" fn coxhup_open(
     data_dir: *const c_char,
@@ -34,12 +34,6 @@ pub extern "C" fn coxhup_open(
         return ptr::null_mut();
     };
     let data_dir = PathBuf::from(data_dir);
-    let tree_path = data_dir.join("prefix_tree.bin");
-    let tree = if tree_path.exists() {
-        Some(tree_path.as_path())
-    } else {
-        None
-    };
     let user_path = if user_memory_path.is_null() {
         data_dir.join("user_memory.tsv")
     } else {
@@ -60,12 +54,10 @@ pub extern "C" fn coxhup_open(
     }
     let compact = data_dir.join("lexicon.bin");
     let loaded = if compact.exists() {
-        // 紧凑词表使用有序基础码二分查找，发布路径不再加载 37MB 前缀树。
         Decoder::load_with_compact(
             &data_dir.join("base_table.tsv"),
             &data_dir.join("char_freq.tsv"),
             &compact,
-            None,
             Some(user_path.as_path()),
             config,
         )
@@ -74,7 +66,6 @@ pub extern "C" fn coxhup_open(
             &data_dir.join("base_table.tsv"),
             &data_dir.join("char_freq.tsv"),
             &data_dir.join("word_lexicon.tsv"),
-            tree,
             Some(user_path.as_path()),
             config,
         )

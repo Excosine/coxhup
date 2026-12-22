@@ -30,7 +30,8 @@ struct Lexicon {
     word_ranges: Vec<(u32, u32)>,
     words: Vec<CompactWord>,
     text_blob: Vec<u8>,        // 全部词文本拼在一起
-    tree: PrefixTree,
+    base_by_length: Vec<Vec<u32>>,
+    exact_index: Vec<u32>,
     ...
 }
 ```
@@ -39,9 +40,10 @@ struct Lexicon {
 - 不再保存 `sorted_bases` 字符串副本；
 - 词文本和基础码各只保留一个字节块；
 - 词条通过 `word_ranges[terminal_index]` 访问；
-- 发布加载默认不再读取 `prefix_tree.bin`，精确查找、前缀查找和长度检查
-  改为在有序基础码上二分/扫描；
-- `prefix_tree.bin` 仍由构建工具生成，供 TSV 回退路径和测试使用。
+- 精确基础码查询使用开放寻址哈希索引；
+- 指定长度基础码查询使用按长度分组的索引；
+- 前缀查询在有序基础码上做下界二分后扫描；
+- 不再包含 `PrefixTree` 模块、文件或运行时树索引。
 
 查询 API 调整：
 
@@ -56,30 +58,28 @@ pub struct WordView<'a> {
 
 ## 发布文件
 
-新增构建产物：
+构建产物：
 
 ```text
 data/lexicon.bin
-data/prefix_tree.bin
 ```
 
-`lexicon.bin` 保存紧凑词表；`prefix_tree.bin` 保存基础码树。
-构建工具 `build_tree` 同时生成两者。
+`build_lexicon` 从 `word_lexicon.tsv` 生成 `lexicon.bin`，不再生成前缀树。
 
 产品加载顺序：
 
-1. 优先加载 `lexicon.bin`，不加载前缀树；
-2. 没有 `lexicon.bin` 时回退加载 `word_lexicon.tsv` 和 `prefix_tree.bin`，保持兼容。
+1. 优先加载 `lexicon.bin`；
+2. 没有 `lexicon.bin` 时回退加载 `word_lexicon.tsv`，直接在内存构造同样紧凑结构，保持兼容。
 
 Rust 核心、FFI 和测试仍可通过 TSV 加载小夹具。
 
 ## 兼容性
 
 - 词表加载结果、排序和候选行为保持不变；
-- 继续校验词表与前缀树的 `base_hash`；
+- 继续校验紧凑文件的 `base_hash`；
 - 用户记忆、LM、Lua/Rime 接口不变；
-- 发布包只包含 `lexicon.bin`，不包含 `word_lexicon.tsv` 和 `prefix_tree.bin`；
-- 开发目录仍保留 TSV 和前缀树，用于构建、测试和回退。
+- 发布包只包含 `lexicon.bin`，不包含 `word_lexicon.tsv`；
+- 开发目录保留 TSV 用于构建、测试和回退。
 
 ## 验证
 

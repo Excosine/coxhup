@@ -615,7 +615,6 @@ fn user_memory_persists_and_reloads() {
         &root.join("data/base_table.tsv"),
         &root.join("data/char_freq.tsv"),
         &root.join("data/word_lexicon.tsv"),
-        None,
         Some(&user_path),
         coxhup::DecoderConfig::default(),
     )
@@ -649,7 +648,6 @@ fn user_memory_persists_and_reloads() {
         &root.join("data/base_table.tsv"),
         &root.join("data/char_freq.tsv"),
         &root.join("data/word_lexicon.tsv"),
-        None,
         Some(&user_path),
         coxhup::DecoderConfig::default(),
     )
