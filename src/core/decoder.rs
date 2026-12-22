@@ -514,6 +514,11 @@ impl Decoder {
                 if path.text.chars().count() < 2 {
                     continue;
                 }
+                // 预测也必须是词，而不是把多词句子一并预测出来；
+                // 只有用户权重足够高的句子模式组合才允许保留。
+                if self.sentence_is_soft_pruned(path) {
+                    continue;
+                }
                 let replace = best
                     .get(&path.text)
                     .map_or(true, |old| path.score > old.path.score);
@@ -660,6 +665,17 @@ impl Decoder {
 
     fn user_boost(&self, text: &str) -> f64 {
         self.user.borrow().boost(text) * self.config.user_boost
+    }
+
+    /// 多词（句子模式）候选的软剪枝判断：默认隐藏，用户加权计数足够高才放回。
+    fn sentence_is_soft_pruned_parts(&self, text: &str, segment_count: usize) -> bool {
+        self.config.soft_prune_sentences
+            && segment_count > 1
+            && self.user.borrow().count(text) < self.config.sentence_user_count_threshold
+    }
+
+    fn sentence_is_soft_pruned(&self, path: &CandidatePath) -> bool {
+        self.sentence_is_soft_pruned_parts(&path.text, path.segments.len())
     }
 
     fn dynamic_char_score(&self, info: &CharInfo) -> f64 {
@@ -972,12 +988,9 @@ impl Decoder {
         let mut seen: HashSet<String> = HashSet::new();
         let mut out: Vec<CandidatePath> = Vec::new();
         let mut multiword_count = 0usize;
-        // 已有完整单词/单分词解析时，多词组合就进入“句子模式”：
-        // 先软剪枝标记，默认不展示；只有用户对该组合的加权选择计数
-        // 足够高（sentence_user_count_threshold）时才重新放出来。
-        let has_single_token = all
-            .iter()
-            .any(|path| path.segments.len() == 1 && !path.spans.is_empty());
+        // 多词组合统一视为“句子模式”：默认软剪枝，不展示；
+        // 只有用户对该组合的加权选择计数足够高
+        // （sentence_user_count_threshold）时才重新放出来。
         for path in all {
             if !seen.insert(path.text.clone()) {
                 continue;
@@ -985,11 +998,7 @@ impl Decoder {
             if path.spans.is_empty() {
                 continue;
             }
-            if self.config.soft_prune_sentences
-                && has_single_token
-                && path.segments.len() > 1
-                && self.user.borrow().count(&path.text) < self.config.sentence_user_count_threshold
-            {
+            if self.sentence_is_soft_pruned_parts(&path.text, path.segments.len()) {
                 continue;
             }
             if path.segments.len() > 1 {
@@ -1113,9 +1122,20 @@ mod tests {
 脸面\tlm mm\t200\n";
 
     fn decoder() -> Decoder {
+        decoder_with_config(DecoderConfig::default())
+    }
+
+    fn decoder_with_config(config: DecoderConfig) -> Decoder {
         let chars = CharTable::from_tsv(BASE, FREQ).unwrap();
         let lexicon = Lexicon::parse(WORDS).unwrap();
-        Decoder::from_parts(chars, lexicon, DecoderConfig::default())
+        Decoder::from_parts(chars, lexicon, config)
+    }
+
+    /// 句子模式软剪枝关闭时的解码器，用于单独测试多词分词机制。
+    fn decoder_allowing_sentences() -> Decoder {
+        let mut config = DecoderConfig::default();
+        config.soft_prune_sentences = false;
+        decoder_with_config(config)
     }
 
     fn texts(c: &[Candidate]) -> Vec<&str> {
@@ -1259,7 +1279,7 @@ mod tests {
 
     #[test]
     fn multi_word_segmentation() {
-        let d = decoder();
+        let d = decoder_allowing_sentences();
         let c = d.candidates("birubiru");
         assert!(
             texts(&c).contains(&"比如比如"),
@@ -1270,7 +1290,7 @@ mod tests {
 
     #[test]
     fn multiword_cap_segments_and_user_word_overlay() {
-        let c = decoder().candidates("birubiru");
+        let c = decoder_allowing_sentences().candidates("birubiru");
         let combo = find(&c, "比如比如");
         assert_eq!(combo.segments, vec!["比如".to_string(), "比如".to_string()]);
         assert_eq!(combo.base.as_deref(), Some("birubiru"));
@@ -1279,6 +1299,7 @@ mod tests {
         let lexicon = Lexicon::parse(WORDS).unwrap();
         let mut config = DecoderConfig::default();
         config.max_multiword_candidates = 1;
+        config.soft_prune_sentences = false;
         let limited = Decoder::from_parts(chars, lexicon, config);
         let c = limited.candidates("lmmmlmmm");
         assert_eq!(
@@ -1325,7 +1346,7 @@ mod tests {
 
     #[test]
     fn user_memory_boosts_combination_ranking() {
-        let d = decoder();
+        let d = decoder_allowing_sentences();
         let before = d.candidates("lmmmlmmm");
         let old_rank = before
             .iter()

@@ -110,9 +110,13 @@ fn five_key_input_is_not_rejected_by_frontend() {
 #[test]
 fn multi_word_candidates() {
     let out = run_cli("birubiru\n", &[]);
-    assert!(out.contains(" 1. 比如比如  (n)"), "output:\n{out}");
-    assert!(out.contains(" 5. 比如\n"), "output:\n{out}");
-    assert!(out.contains("共 7 个候选"), "output:\n{out}");
+    // 没有用户高权重时，2+2 等句子模式候选默认被软剪枝；
+    // 前缀候选仍然保留，供用户分两次选择。
+    assert!(!out.contains("比如比如"), "output:\n{out}");
+    assert!(out.contains(" 1. 比如\n"), "output:\n{out}");
+    assert!(out.contains(" 2. 俾\n"), "output:\n{out}");
+    assert!(out.contains(" 3. 必入\n"), "output:\n{out}");
+    assert!(out.contains("共 3 个候选"), "output:\n{out}");
 }
 
 #[test]
@@ -590,21 +594,20 @@ fn user_memory_records_selected_multiword() {
     .expect("load real decoder data");
 
     let before = decoder.candidates("birubiru");
-    let target = before
-        .iter()
-        .find(|c| c.text == "必入必入")
-        .expect("candidate 必入必入")
-        .clone();
+    assert!(
+        !before.iter().any(|c| c.text == "必入必入"),
+        "默认应软剪枝: {before:?}"
+    );
     let record = LearningRecord {
         input: "birubiru".to_string(),
-        text: target.text.clone(),
+        text: "必入必入".to_string(),
         selections: vec![LearningSelection {
-            text: target.text.clone(),
-            segments: target.segments.clone(),
-            consumed: target.consumed,
+            text: "必入必入".to_string(),
+            segments: vec!["必入".to_string(), "必入".to_string()],
+            consumed: 8,
             predicted: None,
             rank: None,
-            base: target.base.clone(),
+            base: Some("birubiru".to_string()),
         }],
     };
     for _ in 0..20 {
