@@ -7,16 +7,43 @@ use crate::core::{Backend, Candidate};
 pub const PAGE_SIZE: usize = 10;
 pub const PAGE_COLUMNS: usize = 5;
 
-/// 模拟前端的状态：输入缓冲、已上屏文字、候选页码。
+/// 一次选择步骤。前端按 `consumed` 丢弃已消费的输入键，`predicted` 只用于记录/
+/// 以后记忆，不参与前端的合法性判断。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionStep {
+    pub text: String,
+    pub consumed: usize,
+    pub predicted: Option<String>,
+}
+
+/// 一次完整组合的记录：原始输入、按次选择、最终上屏文本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompositionRecord {
+    pub input: String,
+    pub selections: Vec<SelectionStep>,
+    pub text: String,
+}
+
+/// 模拟前端的状态：输入缓冲、组合中的暂存文本、已上屏文字、候选页码。
 ///
+/// 语义对齐 Rime 的 `express_editor`：选中只消费部分输入的候选时，先暂存到组合区，
+/// 保留剩余输入继续选；输入全部消费后才整体上屏。
 /// 前端不限制输入：不校验字符、不限制长度、不做大小写转换；
-/// 它只保存输入、把缓冲原样交给 `Backend`、展示后端返回的候选。
-/// 候选文本不做单字假设，后端返回什么就显示什么。
+/// 它只保存输入、把缓冲原样交给 `Backend`、展示后端返回的候选，并按后端给出的
+/// `consumed` 扣除缓冲。
 #[derive(Debug, Clone, Default)]
 pub struct VirtualIme {
     buffer: String,
     page: usize,
     committed: String,
+    /// 已选但尚未上屏的组合文本（Rime preedit 中已转换的部分）。
+    composing: String,
+    /// 本次组合开始时的原始输入。
+    input_origin: String,
+    /// 本次组合的选择步骤。
+    selections: Vec<SelectionStep>,
+    /// 已完成组合的记录；供后续词汇记忆使用。
+    records: Vec<CompositionRecord>,
 }
 
 impl VirtualIme {
@@ -36,6 +63,16 @@ impl VirtualIme {
         self.page
     }
 
+    /// 当前组合区已选、尚未上屏的文本。
+    pub fn composition(&self) -> &str {
+        &self.composing
+    }
+
+    /// 已完成组合的历史记录。
+    pub fn compositions(&self) -> &[CompositionRecord] {
+        &self.records
+    }
+
     /// 追加一个字符到缓冲（原样保存，不做校验或截断）。
     pub fn push_char(&mut self, c: char) {
         self.buffer.push(c);
@@ -52,8 +89,15 @@ impl VirtualIme {
     }
 
     pub fn clear_buffer(&mut self) -> bool {
-        let changed = !self.buffer.is_empty() || self.page != 0;
+        let changed = !self.buffer.is_empty()
+            || self.page != 0
+            || !self.composing.is_empty()
+            || !self.selections.is_empty()
+            || !self.input_origin.is_empty();
         self.buffer.clear();
+        self.composing.clear();
+        self.selections.clear();
+        self.input_origin.clear();
         self.page = 0;
         changed
     }
@@ -86,15 +130,37 @@ impl VirtualIme {
         }
     }
 
-    /// 在当前页选择第 `index_in_page` 个候选并上屏（0 基）。
-    /// 候选文本原样追加到「已上屏」，不假定它是一个字。
+    /// 在当前页选择第 `index_in_page` 个候选（0 基）。
+    ///
+    /// - 候选消费部分输入：文本暂存到组合区，扣除已消费键，保留剩余输入继续组合；
+    /// - 候选消费完整输入：把组合区和当前候选一起整体上屏，并记下组合会话。
     pub fn select(&mut self, backend: &dyn Backend, index_in_page: usize) -> Option<String> {
         let candidates = self.candidates(backend);
         let idx = self.page * PAGE_SIZE + index_in_page;
         let candidate = candidates.get(idx)?.clone();
-        self.committed.push_str(&candidate.text);
-        self.buffer.clear();
+        if self.selections.is_empty() {
+            self.input_origin = self.buffer.clone();
+        }
+        let consumed = candidate.consumed.min(self.buffer.len());
+        self.selections.push(SelectionStep {
+            text: candidate.text.clone(),
+            consumed,
+            predicted: candidate.predicted.clone(),
+        });
+        self.composing.push_str(&candidate.text);
+        self.buffer.drain(..consumed);
         self.page = 0;
+
+        if self.buffer.is_empty() {
+            let text = std::mem::take(&mut self.composing);
+            self.committed.push_str(&text);
+            let record = CompositionRecord {
+                input: std::mem::take(&mut self.input_origin),
+                selections: std::mem::take(&mut self.selections),
+                text: text.clone(),
+            };
+            self.records.push(record);
+        }
         Some(candidate.text)
     }
 
@@ -107,7 +173,7 @@ impl VirtualIme {
         );
         s.push('\n');
         s.push_str(&format!("已上屏: {}\n", self.committed));
-        s.push_str(&format!(">{}\n", self.buffer));
+        s.push_str(&format!(">{}{}\n", self.composing, self.buffer));
 
         let candidates = self.candidates(backend);
         let total = candidates.len();
@@ -183,6 +249,8 @@ mod tests {
             .map(|i| Candidate {
                 text: format!("候选{i}"),
                 hint: Some(format!("h{i}")),
+                consumed: 1,
+                predicted: None,
             })
             .collect()
     }
@@ -275,10 +343,14 @@ mod tests {
                 Candidate {
                     text: "连绵".to_string(),
                     hint: Some("s".to_string()),
+                    consumed: 1,
+                    predicted: None,
                 },
                 Candidate {
                     text: "多字候选".to_string(),
                     hint: None,
+                    consumed: 1,
+                    predicted: None,
                 },
             ],
         );
@@ -294,5 +366,114 @@ mod tests {
         assert!(out.contains("共 2 个候选"), "render:\n{out}");
         assert_eq!(ime.select(&backend, 1).as_deref(), Some("多字候选"));
         assert_eq!(ime.committed(), "多字候选");
+    }
+
+    struct MapBackend {
+        map: std::collections::HashMap<&'static str, Vec<Candidate>>,
+    }
+
+    impl Backend for MapBackend {
+        fn candidates(&self, input: &str) -> Vec<Candidate> {
+            self.map.get(input).cloned().unwrap_or_default()
+        }
+    }
+
+    fn map_candidate(text: &str, consumed: usize, predicted: Option<&str>) -> Candidate {
+        Candidate {
+            text: text.to_string(),
+            hint: None,
+            consumed,
+            predicted: predicted.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn partial_selection_holds_composition_until_input_is_consumed() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            "ufpli",
+            vec![
+                map_candidate("神力", 5, None),
+                map_candidate("身历", 5, None),
+                map_candidate("神", 3, None),
+                map_candidate("身", 3, None),
+            ],
+        );
+        map.insert(
+            "li",
+            vec![map_candidate("里", 2, None), map_candidate("力", 2, None)],
+        );
+        let backend = MapBackend { map };
+
+        let mut ime = VirtualIme::new();
+        for c in "ufpli".chars() {
+            ime.push_char(c);
+        }
+        assert_eq!(ime.buffer(), "ufpli");
+
+        // 选中"神"只消费 ufp，剩余 li；此时还不能提交。
+        assert_eq!(ime.select(&backend, 2).as_deref(), Some("神"));
+        assert_eq!(ime.composition(), "神");
+        assert_eq!(ime.buffer(), "li");
+        assert_eq!(ime.committed(), "");
+        assert!(ime.compositions().is_empty());
+        let out = ime.render(&backend);
+        assert!(out.contains(">神li\n"), "render:\n{out}");
+        assert!(out.contains("1. 里"), "render:\n{out}");
+
+        // 选中"里"消费完 li，组合区整体上屏为"神里"。
+        assert_eq!(ime.select(&backend, 0).as_deref(), Some("里"));
+        assert_eq!(ime.composition(), "");
+        assert_eq!(ime.buffer(), "");
+        assert_eq!(ime.committed(), "神里");
+        let records = ime.compositions();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].input, "ufpli");
+        assert_eq!(records[0].text, "神里");
+        assert_eq!(
+            records[0].selections,
+            vec![
+                SelectionStep {
+                    text: "神".to_string(),
+                    consumed: 3,
+                    predicted: None,
+                },
+                SelectionStep {
+                    text: "里".to_string(),
+                    consumed: 2,
+                    predicted: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn full_and_prediction_selections_commit_and_record() {
+        let mut map = std::collections::HashMap::new();
+        map.insert("ufpli", vec![map_candidate("神力", 5, None)]);
+        map.insert("qrml", vec![map_candidate("权力", 4, Some("i"))]);
+        let backend = MapBackend { map };
+
+        let mut ime = VirtualIme::new();
+        for c in "ufpli".chars() {
+            ime.push_char(c);
+        }
+        assert_eq!(ime.select(&backend, 0).as_deref(), Some("神力"));
+        assert_eq!(ime.committed(), "神力");
+        assert_eq!(ime.buffer(), "");
+        assert_eq!(ime.compositions().len(), 1);
+
+        for c in "qrml".chars() {
+            ime.push_char(c);
+        }
+        assert_eq!(ime.select(&backend, 0).as_deref(), Some("权力"));
+        assert_eq!(ime.committed(), "神力权力");
+        let records = ime.compositions();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].input, "qrml");
+        assert_eq!(records[1].text, "权力");
+        assert_eq!(records[1].selections.len(), 1);
+        assert_eq!(records[1].selections[0].consumed, 4);
+        assert_eq!(records[1].selections[0].predicted.as_deref(), Some("i"));
     }
 }

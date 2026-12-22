@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::core::{Backend, Candidate, CharInfo, CharTable, Lexicon, TableError};
@@ -60,6 +60,9 @@ pub struct Decoder {
     config: DecoderConfig,
     char_log_total: f64,
     word_log_total: f64,
+    /// `pinyin_second[first][second]` 表示字表里是否存在这个双拼音码。
+    /// 预测最后半个音码时只枚举真实存在的第二键，避免无谓的完整解码。
+    pinyin_second: [[bool; 26]; 26],
 }
 
 #[derive(Debug, Clone)]
@@ -85,9 +88,17 @@ struct PartialPath {
 #[derive(Debug, Clone)]
 struct CandidatePath {
     text: String,
+    score: f64,
     last_char: char,
     last_marker_p: u8,
     marker_elsewhere: bool,
+}
+
+#[derive(Debug, Clone)]
+struct PredictionPath {
+    text: String,
+    key: String,
+    path: CandidatePath,
 }
 
 impl Decoder {
@@ -111,12 +122,25 @@ impl Decoder {
     pub fn from_parts(chars: CharTable, lexicon: Lexicon, config: DecoderConfig) -> Self {
         let char_log_total = chars.total_freq().ln();
         let word_log_total = lexicon.total_weight().ln();
+        let mut pinyin_second = [[false; 26]; 26];
+        for info in chars.chars() {
+            for code in &info.readings {
+                let bytes = code.as_bytes();
+                if bytes.len() == 2
+                    && bytes[0].is_ascii_lowercase()
+                    && bytes[1].is_ascii_lowercase()
+                {
+                    pinyin_second[(bytes[0] - b'a') as usize][(bytes[1] - b'a') as usize] = true;
+                }
+            }
+        }
         Self {
             chars,
             lexicon,
             config,
             char_log_total,
             word_log_total,
+            pinyin_second,
         }
     }
 
@@ -128,15 +152,182 @@ impl Decoder {
         {
             return Vec::new();
         }
+        self.query_normalized(&normalized)
+    }
 
-        let paths = self.decode_paths(&normalized);
-        let hints = self.hints_for(&paths);
+    fn query_normalized(&self, s: &str) -> Vec<Candidate> {
+        let mut cache: HashMap<String, Vec<CandidatePath>> = HashMap::new();
+        let full = self.decode_complete(s);
+        cache.insert(s.to_string(), full.clone());
+
+        // 整串已经只是单字时，不再塞入更短前缀候选，避免干扰单字选择。
+        // 整串是词/短语，或整串没有完整候选时，才附上前缀候选，用于两步组词。
+        let add_prefix = full.is_empty() || full.iter().any(|path| path.text.chars().count() >= 2);
+
+        // 预测只在整串没有完整候选时启动：避免和“最后键是形码还是下一字音码”的
+        // 完整解析混在一起。
+        let predictions = if full.is_empty() {
+            self.predictions_for(s, &mut cache)
+        } else {
+            Vec::new()
+        };
+
+        // 后半截已经无法解析的前缀回退只服务于预测状态；普通错码不靠前缀
+        // 制造“看似可用”的部分候选。
+        let prefix = if add_prefix {
+            self.choose_prefix(s, &mut cache, !predictions.is_empty())
+        } else {
+            None
+        };
+
+        let mut out: Vec<Candidate> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        if !full.is_empty() {
+            for candidate in self.candidates_from_paths(&full, s.len(), None) {
+                push_unique(&mut out, &mut seen, candidate);
+            }
+        } else {
+            for prediction in predictions {
+                let candidate = Candidate {
+                    text: prediction.text,
+                    hint: None,
+                    consumed: s.len(),
+                    predicted: Some(prediction.key),
+                };
+                push_unique(&mut out, &mut seen, candidate);
+            }
+        }
+
+        if let Some((len, paths)) = prefix {
+            for candidate in self.candidates_from_paths(&paths, len, None) {
+                push_unique(&mut out, &mut seen, candidate);
+            }
+        }
+
+        out.truncate(self.config.max_candidates);
+        out
+    }
+
+    fn decode_cached<'a>(
+        &self,
+        cache: &'a mut HashMap<String, Vec<CandidatePath>>,
+        s: &str,
+    ) -> &'a [CandidatePath] {
+        if !cache.contains_key(s) {
+            let paths = self.decode_complete(s);
+            cache.insert(s.to_string(), paths);
+        }
+        cache.get(s).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// 选择用于两步组词的前缀：
+    /// - 优先取“最长且剩余输入本身也能完整解析”的前缀；
+    /// - 找不到时回退为“最长的有候选的合法前缀”（用于后半截尚未完整的状态）。
+    fn choose_prefix(
+        &self,
+        s: &str,
+        cache: &mut HashMap<String, Vec<CandidatePath>>,
+        allow_incomplete_suffix: bool,
+    ) -> Option<(usize, Vec<CandidatePath>)> {
+        if s.len() < 2 {
+            return None;
+        }
+        let mut fallback: Option<usize> = None;
+        for len in (1..s.len()).rev() {
+            let prefix_s = &s[..len];
+            if self.decode_cached(cache, prefix_s).is_empty() {
+                continue;
+            }
+            let suffix_s = &s[len..];
+            if !self.decode_cached(cache, suffix_s).is_empty() {
+                let paths = self.decode_cached(cache, prefix_s).to_vec();
+                return Some((len, paths));
+            }
+            if fallback.is_none() {
+                fallback = Some(len);
+            }
+        }
+        if allow_incomplete_suffix {
+            if let Some(len) = fallback {
+                let paths = self.decode_cached(cache, &s[..len]).to_vec();
+                return Some((len, paths));
+            }
+        }
+        None
+    }
+
+    fn possible_second_keys(&self, first: u8) -> Vec<u8> {
+        if !first.is_ascii_lowercase() {
+            return Vec::new();
+        }
+        let row = &self.pinyin_second[(first - b'a') as usize];
+        (0..26)
+            .filter_map(|i| if row[i] { Some(b'a' + i as u8) } else { None })
+            .collect()
+    }
+
+    /// 补完最后半个音码：只枚举字表中真实存在的第二键，补一码后复用完整解码。
+    /// 只保留至少两个字的结果，避免一进入首键就出现大量单字预测。
+    fn predictions_for(
+        &self,
+        s: &str,
+        cache: &mut HashMap<String, Vec<CandidatePath>>,
+    ) -> Vec<PredictionPath> {
+        let Some(&last) = s.as_bytes().last() else {
+            return Vec::new();
+        };
+        let mut best: HashMap<String, PredictionPath> = HashMap::new();
+        for second in self.possible_second_keys(last) {
+            let mut completed = String::with_capacity(s.len() + 1);
+            completed.push_str(s);
+            completed.push(second as char);
+            let paths = self.decode_cached(cache, &completed);
+            for path in paths {
+                if path.text.chars().count() < 2 {
+                    continue;
+                }
+                let replace = best
+                    .get(&path.text)
+                    .map_or(true, |old| path.score > old.path.score);
+                if replace {
+                    best.insert(
+                        path.text.clone(),
+                        PredictionPath {
+                            text: path.text.clone(),
+                            key: (second as char).to_string(),
+                            path: path.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        let mut out: Vec<PredictionPath> = best.into_values().collect();
+        out.sort_by(|a, b| {
+            b.path
+                .score
+                .total_cmp(&a.path.score)
+                .then_with(|| a.text.cmp(&b.text))
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        out
+    }
+
+    fn candidates_from_paths(
+        &self,
+        paths: &[CandidatePath],
+        consumed: usize,
+        predicted: Option<&str>,
+    ) -> Vec<Candidate> {
+        let hints = self.hints_for(paths);
         paths
-            .into_iter()
+            .iter()
             .zip(hints)
             .map(|(path, hint)| Candidate {
-                text: path.text,
+                text: path.text.clone(),
                 hint,
+                consumed,
+                predicted: predicted.map(str::to_string),
             })
             .collect()
     }
@@ -302,7 +493,7 @@ impl Decoder {
         *vec = out;
     }
 
-    fn decode_paths(&self, s: &str) -> Vec<CandidatePath> {
+    fn decode_complete(&self, s: &str) -> Vec<CandidatePath> {
         let l = s.len();
         let max_chars = self.config.max_chars;
         let mut dp: Vec<Vec<Vec<PartialPath>>> = (0..=l)
@@ -387,6 +578,7 @@ impl Decoder {
             };
             out.push(CandidatePath {
                 text: path.text,
+                score: path.score,
                 last_char,
                 last_marker_p: path.last_marker_p,
                 marker_elsewhere: path.marker_elsewhere,
@@ -452,6 +644,12 @@ impl Backend for Decoder {
     }
 }
 
+fn push_unique(out: &mut Vec<Candidate>, seen: &mut HashSet<String>, candidate: Candidate) {
+    if seen.insert(candidate.text.clone()) {
+        out.push(candidate);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +691,12 @@ mod tests {
         c.iter().map(|x| x.text.as_str()).collect()
     }
 
+    fn find<'a>(c: &'a [Candidate], text: &str) -> &'a Candidate {
+        c.iter()
+            .find(|x| x.text == text)
+            .unwrap_or_else(|| panic!("missing candidate {text:?} in {:?}", texts(c)))
+    }
+
     #[test]
     fn single_char_candidates_and_tail_hints() {
         let d = decoder();
@@ -507,17 +711,25 @@ mod tests {
         let d = decoder();
         // 连绵：末字标记 s（lmmms），正常无标记 lmmm。
         let c = d.candidates("lmmm");
-        assert_eq!(texts(&c), vec!["连绵", "脸面"]);
+        assert_eq!(&texts(&c)[..2], &["连绵", "脸面"]);
+        assert_eq!(c[0].consumed, 4);
+        assert_eq!(c[0].predicted, None);
         assert_eq!(c[0].hint.as_deref(), Some("s"));
         assert_eq!(c[1].hint.as_deref(), Some("a"));
+        // lmmm 也带有两步组词前缀：lm + mm。
+        let lian = find(&c, "连");
+        assert_eq!(lian.consumed, 2);
+        assert_eq!(lian.predicted, None);
 
         // 中间标记（首字 z）也接受，只是不给末尾提示。
         let c = d.candidates("lmzmm");
-        assert_eq!(texts(&c), vec!["连绵"]);
+        assert_eq!(c[0].text, "连绵");
+        assert_eq!(c[0].consumed, 5);
         assert_eq!(c[0].hint, None);
 
         let c = d.candidates("lmmms");
-        assert_eq!(texts(&c), vec!["连绵"]);
+        assert_eq!(c[0].text, "连绵");
+        assert_eq!(c[0].consumed, 5);
 
         // 但错误标记无法匹配。
         assert!(d.candidates("lmxmm").is_empty());
@@ -527,9 +739,44 @@ mod tests {
     fn word_versus_single_char_ranking() {
         let d = decoder();
         let c = d.candidates("biru");
-        assert_eq!(texts(&c), vec!["比如", "俾"]);
+        assert_eq!(&texts(&c)[..2], &["比如", "俾"]);
         assert_eq!(c[0].hint.as_deref(), Some("n"));
-        assert_eq!(c[1].hint, None);
+        assert_eq!(c[0].consumed, 4);
+        assert_eq!(c[0].predicted, None);
+        let bi = find(&c, "比");
+        assert_eq!(bi.consumed, 2);
+        assert_eq!(bi.predicted, None);
+        assert_eq!(c.iter().filter(|x| x.text == "俾").count(), 1);
+        assert_eq!(find(&c, "俾").hint, None);
+    }
+
+    #[test]
+    fn half_typed_pinyin_prediction() {
+        let d = decoder();
+        // lmm：第一字连/脸完整，第二字只输入了 m，补 m 得到 lmmm。
+        let c = d.candidates("lmm");
+        let lianmian = find(&c, "连绵");
+        assert_eq!(lianmian.consumed, 3);
+        assert_eq!(lianmian.predicted.as_deref(), Some("m"));
+        assert_eq!(lianmian.hint, None);
+        let lianmian2 = find(&c, "脸面");
+        assert_eq!(lianmian2.consumed, 3);
+        assert_eq!(lianmian2.predicted.as_deref(), Some("m"));
+        // 同时保留前缀候选。
+        let lian = find(&c, "连");
+        assert_eq!(lian.consumed, 2);
+        assert_eq!(lian.predicted, None);
+    }
+
+    #[test]
+    fn prediction_needs_no_complete_candidate_and_two_characters() {
+        let d = decoder();
+        // bir 已经是完整的单字候选（俾/佖），不预测“比如”。
+        let c = d.candidates("bir");
+        assert_eq!(texts(&c), vec!["俾", "佖"]);
+        assert!(c.iter().all(|x| x.predicted.is_none()));
+        // 首键也不做单字预测。
+        assert!(d.candidates("b").is_empty());
     }
 
     #[test]
@@ -556,7 +803,7 @@ mod tests {
     #[test]
     fn permissive_on_bad_input() {
         let d = decoder();
-        for bad in ["", "bi1", "bi ru", "bibib", "b".repeat(13).as_str()] {
+        for bad in ["", "bi1", "bi ru", "lmxmm", "zzzz", "b".repeat(13).as_str()] {
             assert!(d.candidates(bad).is_empty(), "input {bad:?}");
         }
     }

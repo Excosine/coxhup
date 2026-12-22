@@ -282,11 +282,17 @@ impl CharTable {
     }
 }
 
-/// 前端从后端拿到的候选视图：显示文本和可选的尾部提示。
+/// 前端从后端拿到的候选视图。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub text: String,
     pub hint: Option<String>,
+    /// 该候选消费了当前输入缓冲的多少个键。等于缓冲长度表示完整消费；
+    /// 小于缓冲长度表示前端要把已选文本暂存、保留剩余输入继续组合。
+    pub consumed: usize,
+    /// 预测候选补出的音码键（例如 `qrml` 预测 `权力` 时补出 `i`）。
+    /// 普通完整候选和前缀候选为 `None`。
+    pub predicted: Option<String>,
 }
 
 /// 前端到后端的唯一接口：把当前输入原样交给后端，拿回候选。

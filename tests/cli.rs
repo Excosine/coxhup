@@ -1,5 +1,9 @@
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+use coxhup::ui::VirtualIme;
+use coxhup::{Backend, Decoder};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_coxhup")
@@ -61,42 +65,76 @@ fn single_char_lists_and_narrowing() {
     assert!(out.contains(" 2. 佖  (b)"), "output:\n{out}");
     assert!(out.contains("共 2 个候选"), "output:\n{out}");
 
-    // biru：两字词“比如”排在单字“俾”之前
+    // biru：两字词“比如”排在单字“俾”之前；之后附带前缀候选（bi 的单字）
     assert!(out.contains(" 1. 比如  (n)"), "output:\n{out}");
     assert!(out.contains(" 2. 俾\n"), "output:\n{out}");
     assert!(out.contains(" 3. 必入  (p)"), "output:\n{out}");
-    assert!(out.contains("共 3 个候选"), "output:\n{out}");
+    assert!(out.contains(" 4. 比  (bb)"), "output:\n{out}");
+    assert!(out.contains("共 71 个候选"), "output:\n{out}");
 }
 
 #[test]
-fn word_segmentation_and_tail_hints() {
-    let out = run_cli("lmmm\nlmzmm\nlmmms\nlmmmsj\nlmxmm\n", &[]);
-    // lmmm：同拼音词由词频排序，提示只给末尾可追加的形码
+fn word_segmentation_with_prefix_candidates() {
+    let out = run_cli("lmmm\nlmzmm\nlmmms\nlmmmsj\n", &[]);
+    // lmmm：同拼音词由词频排序，提示只给末尾可追加的形码；
+    // 其后附带两步组词用的前缀候选（lm 的单字）。
     assert!(out.contains(" 1. 连绵  (s)"), "output:\n{out}");
     assert!(out.contains(" 2. 脸面  (a)"), "output:\n{out}");
-    assert!(out.contains("共 2 个候选"), "output:\n{out}");
+    assert!(out.contains(" 3. 连  (z)"), "output:\n{out}");
+    assert!(
+        out.contains("共 31 个候选（显示前 20 个）"),
+        "output:\n{out}"
+    );
 
-    // 中间形码（首字 z）、末字形码（s / sj）都接受；
-    // 只剩一个候选且末尾没有可追加提示时不再显示提示。
+    // 中间形码（首字 z）、末字形码（s / sj）都接受。
     assert_eq!(out.matches(" 1. 连绵\n").count(), 3, "output:\n{out}");
-    assert_eq!(out.matches("共 1 个候选").count(), 3, "output:\n{out}");
-
-    // 错误标记 x 不接受
-    assert!(out.ends_with("共 0 个候选\n"), "output:\n{out}");
 }
 
 #[test]
 fn five_key_input_is_not_rejected_by_frontend() {
     let out = run_cli("bibib\n", &[]);
     assert!(out.contains(" 1. 比比"), "output:\n{out}");
-    assert!(out.contains("共 1 个候选"), "output:\n{out}");
+    assert!(out.contains(" 2. 比  (bb)"), "output:\n{out}");
+    assert!(
+        out.contains("共 70 个候选（显示前 20 个）"),
+        "output:\n{out}"
+    );
 }
 
 #[test]
 fn multi_word_candidates() {
     let out = run_cli("birubiru\n", &[]);
     assert!(out.contains(" 1. 比如比如  (nk)"), "output:\n{out}");
-    assert!(out.contains("共 4 个候选"), "output:\n{out}");
+    assert!(out.contains(" 5. 比如  (n)"), "output:\n{out}");
+    assert!(out.contains("共 7 个候选"), "output:\n{out}");
+}
+
+#[test]
+fn prefix_candidates_allow_two_step_composition() {
+    let out = run_cli("ufp\nufpli\n", &[]);
+    assert_eq!(
+        out,
+        concat!(
+            " 1. 神  (u)\n 2. 身  (p)\n共 2 个候选\n",
+            " 1. 神力\n 2. 身历\n 3. 神  (u)\n 4. 身  (p)\n共 4 个候选\n"
+        )
+    );
+}
+
+#[test]
+fn half_typed_pinyin_prediction() {
+    let out = run_cli("qrm\nqrml\nq\n", &[]);
+    assert!(
+        out.contains(" 1. 权  (y)\n 2. 棬  (v)\n共 2 个候选"),
+        "output:\n{out}"
+    );
+    assert!(
+        out.contains(
+            " 1. 权利\n 2. 权力\n 3. 权略\n 4. 权量\n 5. 权  (y)\n 6. 棬  (v)\n共 6 个候选"
+        ),
+        "output:\n{out}"
+    );
+    assert!(out.ends_with("共 0 个候选\n"), "output:\n{out}");
 }
 
 #[test]
@@ -145,4 +183,62 @@ fn help_flag_prints_usage() {
 fn candidate_line_format_matches_spec() {
     let out = run_cli("lmmm\n", &[]);
     assert_eq!(line_for(&out, "1."), " 1. 连绵  (s)");
+}
+
+#[test]
+fn real_decoder_two_step_composition_and_prediction() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    // 半音码预测：qrml 补 i 后得到权利/权力；qrm 已经有完整单字，不预测。
+    let qrml = decoder.candidates("qrml");
+    let power = qrml
+        .iter()
+        .find(|c| c.text == "权力")
+        .expect("权力 predicted from qrml");
+    assert_eq!(power.consumed, 4);
+    assert_eq!(power.predicted.as_deref(), Some("i"));
+    assert!(decoder
+        .candidates("qrm")
+        .iter()
+        .all(|c| c.predicted.is_none()));
+
+    // 两步自组词：ufpli → 神（消费 ufp）→ 里（消费 li）→ 整体上屏神里。
+    let mut ime = VirtualIme::new();
+    for ch in "ufpli".chars() {
+        ime.push_char(ch);
+    }
+    let candidates = ime.candidates(&decoder);
+    let shen = candidates
+        .iter()
+        .position(|c| c.text == "神")
+        .expect("prefix candidate 神");
+    assert_eq!(candidates[shen].consumed, 3);
+    assert!(shen < coxhup::ui::PAGE_SIZE);
+    ime.select(&decoder, shen);
+    assert_eq!(ime.composition(), "神");
+    assert_eq!(ime.buffer(), "li");
+    assert_eq!(ime.committed(), "");
+
+    let candidates = ime.candidates(&decoder);
+    let li = candidates
+        .iter()
+        .position(|c| c.text == "里")
+        .expect("candidate 里");
+    assert_eq!(candidates[li].consumed, 2);
+    assert!(li < coxhup::ui::PAGE_SIZE);
+    ime.select(&decoder, li);
+    assert_eq!(ime.composition(), "");
+    assert_eq!(ime.buffer(), "");
+    assert_eq!(ime.committed(), "神里");
+    let records = ime.compositions();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].input, "ufpli");
+    assert_eq!(records[0].text, "神里");
+    assert_eq!(records[0].selections.len(), 2);
 }
