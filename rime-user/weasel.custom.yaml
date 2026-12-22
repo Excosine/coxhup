@@ -18,7 +18,7 @@ patch:
       margin_x: 8
       margin_y: 8
       spacing: 10
-      candidate_spacing: 12
+      candidate_spacing: 16
       border: 2
       corner_radius: 10
       round_corner: 8
