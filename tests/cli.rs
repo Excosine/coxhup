@@ -48,7 +48,10 @@ fn bi_lists_bi_with_hint_and_totals() {
     );
     assert!(out.contains("俾  (ru)"), "output:\n{out}");
     assert!(out.contains("共 69 个候选"), "output:\n{out}");
-    assert!(!out.contains("显示前"), "limit large enough, output:\n{out}");
+    assert!(
+        !out.contains("显示前"),
+        "limit large enough, output:\n{out}"
+    );
 }
 
 #[test]

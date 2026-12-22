@@ -1,10 +1,7 @@
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
-use coxhup::CodeTable;
-
-#[cfg(windows)]
-mod win_tui;
+use coxhup::{ui, CodeTable};
 
 const DEFAULT_LIMIT: usize = 20;
 const DEFAULT_TABLE: &str = "data/base_table.tsv";
@@ -101,13 +98,13 @@ fn main() {
     if io::stdin().is_terminal() {
         run_interactive(&table);
     } else {
-        run_batch(&table, opts.limit);
+        ui::batch::run(&table, opts.limit);
     }
 }
 
 #[cfg(windows)]
 fn run_interactive(table: &CodeTable) {
-    if let Err(e) = win_tui::run(table) {
+    if let Err(e) = ui::console::run(table) {
         eprintln!("交互模式失败: {e}");
         std::process::exit(1);
     }
@@ -117,55 +114,4 @@ fn run_interactive(table: &CodeTable) {
 fn run_interactive(_table: &CodeTable) {
     eprintln!("当前平台暂不支持交互模式；请通过标准输入管道进入批处理模式。");
     std::process::exit(1);
-}
-
-fn run_batch(table: &CodeTable, limit: usize) {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-    let mut reader = stdin.lock();
-    let mut line = String::new();
-
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("读取输入失败: {e}");
-                std::process::exit(1);
-            }
-        }
-
-        let code = line.trim().to_ascii_lowercase();
-        if code.is_empty() {
-            continue;
-        }
-        if !code.bytes().all(|b| b.is_ascii_lowercase()) {
-            let _ = writeln!(out, "请输入 a-z 的码串");
-            let _ = out.flush();
-            continue;
-        }
-        if code.len() > 4 {
-            let _ = writeln!(out, "输入超过 4 键：多字解码将在 M2 支持");
-            let _ = out.flush();
-            continue;
-        }
-
-        let candidates = table.query(&code);
-        let total = candidates.len();
-        for (i, e) in candidates.iter().take(limit).enumerate() {
-            if e.xing.is_empty() {
-                let _ = writeln!(out, "{:>2}. {}", i + 1, e.ch);
-            } else {
-                let _ = writeln!(out, "{:>2}. {}  ({})", i + 1, e.ch, e.xing);
-            }
-        }
-        if total > limit {
-            let _ = writeln!(out, "共 {} 个候选（显示前 {} 个）", total, limit);
-        } else {
-            let _ = writeln!(out, "共 {} 个候选", total);
-        }
-        let _ = out.flush();
-    }
 }

@@ -5,8 +5,8 @@
 use std::ffi::c_void;
 use std::io::{self, Write};
 
-use coxhup::ime::VirtualIme;
-use coxhup::CodeTable;
+use super::VirtualIme;
+use crate::core::CodeTable;
 
 const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6; // (DWORD)-10
 const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // (DWORD)-11

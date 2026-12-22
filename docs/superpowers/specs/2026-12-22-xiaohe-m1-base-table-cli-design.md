@@ -162,11 +162,14 @@ coxhup 虚拟输入法（M1 · 单字 · 未绑定系统）
 ```
 Cargo.toml
 src/
-  lib.rs                  # 码表结构与加载、前缀查询
-  ime.rs                  # 虚拟输入法状态：缓冲、分页、上屏、界面渲染
-  main.rs                 # CLI 入口（交互 + 批处理）
-  win_tui.rs              # Windows 控制台逐键输入与重绘（FFI，无第三方依赖）
-  bin/build_table.rs      # 上游数据 → data/base_table.tsv 与构建报告
+  lib.rs                  # 模块汇总与导出
+  main.rs                 # CLI 入口：参数解析与模式分发
+  core/mod.rs             # 核心：码表结构、加载校验、前缀查询
+  tablegen/mod.rs         # 码表生成：解析上游、校验、写码表与构建报告
+  ui/mod.rs               # 虚拟输入法状态：缓冲、分页、上屏、界面渲染
+  ui/console.rs           # Windows 控制台逐键输入与重绘（FFI，无第三方依赖）
+  ui/batch.rs             # 批处理前端（管道与自动化测试）
+  bin/build_table.rs      # 码表生成入口（调用 tablegen::run）
 data/
   base_table.tsv          # 生成的 M1 单字码表
   build_report.md         # 构建与校验报告

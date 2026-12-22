@@ -1,4 +1,8 @@
-use crate::{CodeTable, Entry};
+pub mod batch;
+#[cfg(windows)]
+pub mod console;
+
+use crate::core::{CodeTable, Entry};
 
 pub const PAGE_SIZE: usize = 10;
 pub const MAX_CODE_LEN: usize = 4;
