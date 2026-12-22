@@ -1,0 +1,30 @@
+# encoding: utf-8
+#
+# 开发骨架样例词表，不是 coxhup 的正式数据。
+# 这里的编码只是基础双拼码（不含每个字的可选形码），用于验证 Rime 部署和
+# table_translator 候选界面；正式数据由 coxhup 的构建工具生成并交给自定义插件。
+
+---
+name: coxhup
+version: "0.0.1"
+sort: original
+use_preset_vocabulary: false
+...
+
+你	ni
+好	hao
+你好	nihao
+权	qr
+力	li
+利	li
+权力	qrli
+权利	qrli
+空	ks
+格	ge
+空格	ksge
+守	uz
+株	vu
+待	dd
+兔	tu
+守株待兔	uzvuddtu
+依法追究刑事责任	yifavvjqxkuizerf

@@ -1,0 +1,7 @@
+/build/
+/user.yaml
+/installation.yaml
+/sync/
+/snapshot/
+/*.userdb/
+/*.log

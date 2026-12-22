@@ -1,0 +1,69 @@
+# encoding: utf-8
+#
+# 开发骨架：
+# 当前使用 Rime 内置 table_translator 和 coxhup.dict.yaml 中的样例词条，
+# 只用于验证独立用户目录、部署、候选界面和快捷键。
+# 真正的 coxhup 音形解码、前缀树、预测、提示和两级用户记忆将由
+# coxhup 的 Rime translator/filter 插件提供；这不是最终方案语义。
+
+schema:
+  schema_id: coxhup
+  name: 小鹤音形（开发骨架）
+  version: "0.0.1"
+  author:
+    - coxhup
+  description: |
+    coxhup 的 Rime 开发骨架。
+    当前 translator 是占位的 table_translator，词表样例在 coxhup.dict.yaml；
+    最终实现应替换为 coxhup 自定义 translator/filter。
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ 中文, ABC ]
+    abbrev: [ 中, Ａ ]
+  - name: full_shape
+    states: [ 半宽, 全宽 ]
+  - name: ascii_punct
+    states: [ 中文标点, 西文标点 ]
+    abbrev: [ '。', '．' ]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - table_translator
+  filters:
+    - uniquifier
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+
+translator:
+  dictionary: coxhup
+  enable_user_dict: true
+  enable_sentence: false
+
+punctuator:
+  import_preset: default
+
+key_binder:
+  import_preset: default
+
+recognizer:
+  import_preset: default
