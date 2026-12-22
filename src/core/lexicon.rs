@@ -28,7 +28,7 @@ struct TempWord {
 /// 词表：按基础双拼码（所有字的 2 键双拼拼接）索引的桶。
 ///
 /// 词文本、基础码、桶边界、词范围和词频都使用紧凑数组保存；
-/// 前缀树的 terminal 下标直接作为 `word_ranges` 的下标。
+/// 基础码下标直接作为 `word_ranges` 的下标。
 #[derive(Debug, Clone)]
 pub struct Lexicon {
     base_blob: Vec<u8>,
@@ -36,7 +36,7 @@ pub struct Lexicon {
     word_ranges: Vec<(u32, u32)>,
     words: Vec<CompactWord>,
     text_blob: Vec<u8>,
-    /// 按基础码字节长度分组的下标，替代前缀树的“指定长度终点”查询。
+    /// 按基础码字节长度分组的下标，用于指定长度的查询。
     base_by_length: Vec<Vec<u32>>,
     /// 精确基础码 -> 下标的小型开放寻址表（值为下标 + 1，0 为空）。
     exact_index: Vec<u32>,

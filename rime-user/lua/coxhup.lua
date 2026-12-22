@@ -3,7 +3,7 @@
 -- records to Rime Candidate objects and records commit selections.
 --
 -- Rime may construct the Lua translator more than once.  The Rust decoder is
--- expensive to load (large lexicon + prefix tree), so the session and the
+-- expensive to load (large lexicon), so the session and the
 -- context connections are cached at Lua-module scope and reused.
 
 local state = {

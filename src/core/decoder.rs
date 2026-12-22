@@ -850,7 +850,7 @@ impl Decoder {
         out: &mut Vec<TokenOption>,
     ) {
         // 已经确定前 idx 个字的形码长度后，基础码前缀也就确定了；
-        // 前缀树中不存在任何长度 2m 的终结点时，提前终止这一组形码分割。
+        // 词表中不存在任何长度 2m 的基础码时，提前终止这一组形码分割。
         if idx > 0 {
             let bytes = s.as_bytes();
             let mut prefix = String::with_capacity(2 * idx);

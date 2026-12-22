@@ -1,0 +1,420 @@
+# coxhup 技术说明
+
+本文面向需要维护、调试或重新构建项目的开发者。用户安装和使用说明见仓库根目录的
+`README.md`。
+
+## 1. 目标与边界
+
+- Windows 小狼毫（Weasel）/ Rime 的前端与候选窗由 Rime 提供，项目不实现独立输入法前端。
+- 输入法核心用 Rust 实现，只使用标准库，不依赖 crates.io 第三方 crate。
+- 输入法主要面向完整双拼编码加可选形码；预测是克制的辅助能力，不做下一词预测。
+- 主要性能约束是常驻内存和候选查询延迟。
+
+## 2. 总体链路
+
+```text
+WeaselServer
+  └─ Rime 内置 lua_translator@coxhup_translator
+       └─ rime.lua
+            └─ lua/coxhup.lua（适配层）
+                 └─ lua/coxhup_bridge.dll（Lua C 模块）
+                      └─ lua/coxhup.dll（Rust 核心，C ABI）
+
+Rime 候选处理器：
+  lua_processor@coxhup_forget
+    └─ lua/coxhup.lua 中的 processor
+         └─ coxhup_forget_candidate → Rust 用户记忆
+```
+
+Rust 核心以 `cdylib` 形式被 Lua bridge 用 `LoadLibraryA` 加载；bridge 通过
+`GetProcAddress` 解析 C ABI 函数。Lua bridge 只需要 MSVC 和 Lua 5.4 头文件，不修改
+Weasel 或 librime。
+
+## 3. 目录结构
+
+```text
+src/
+  core/
+    decoder.rs        输入解析、候选路径、排序、预测、部分选择、学习
+    lexicon.rs        词表加载、紧凑二进制格式、查询索引
+    user.rs           候选计数、临时/半永久用户词、衰减、手动删除
+    lm.rs             octagram .gram 词序列模型读取和打分
+  ffi.rs              C ABI 和会话生命周期
+  bin/
+    build_table.rs    从上游字表/字频/词表生成数据 TSV
+    build_lexicon.rs  从 word_lexicon.tsv 生成 data/lexicon.bin
+    user_memory.rs    用户记忆命令行管理工具
+    lm_query.rs       LM 调试工具
+  tablegen/           上游数据抓取和表生成逻辑
+  ui/                 CLI 批处理界面
+
+rime-user/            开发用 Rime 用户目录的源文件
+rime-integration/     Lua bridge、C 头文件、打包安装和真实 Rime 回归工具
+scripts/              打包、LM 获取、回归测试脚本
+data/                 字表、字频、词表源数据
+```
+
+## 4. 数据管线
+
+### 4.1 源数据
+
+`data/` 中保留的词表源文件：
+
+```text
+base_table.tsv     字、音码、形码、分级
+char_freq.tsv      字频
+word_lexicon.tsv   词、各字音码、频次
+```
+
+上游来源和许可证说明见 `data/SOURCES.md`。`data/lm.gram` 是本地可选语言模型，
+不进入 Git；没有它时 Rust 会输出警告并隐藏多词候选。
+
+### 4.2 构建命令
+
+```powershell
+cargo build --release
+cargo run --release --bin build_lexicon
+cargo test --release
+```
+
+`build_table` 用于重新生成基础表；`build_lexicon` 从 `word_lexicon.tsv` 生成
+`data/lexicon.bin`。当前仓库已清理 `upstream/` 和 `target/`，重新构建 Lua bridge
+需要重新取得 Lua 5.4 头文件和 `target/rime_lua.lib`；Rust 核心和词表构建不依赖
+`upstream/`。
+
+### 4.3 lexicon.bin
+
+旧实现使用 `HashMap<String, Vec<WordEntry>>` 和前缀树，内存占用较大。当前
+`lexicon.bin` 使用紧凑数组，文件头为 `CXLB`（magic `b"CXLB"`，version 1），
+包含：
+
+```text
+base_count / word_count / max_word_len / total_weight / base_hash
+base_blob_len / text_blob_len
+base_offsets[base_count + 1]      基础码在 base_blob 中的边界
+word_ranges[base_count]           每个基础码的词条范围（start, end）
+words[word_count]                 每个词：text_offset u32, text_len u32, weight f64
+base_blob                         按字典序排列的基础码文本
+text_blob                         所有词文本拼接
+```
+
+基础码是每个字的双拼码拼接，词长支持 2–8 字。词条在各自基础码桶内按词频降序、
+文本升序排列。
+
+`base_hash` 使用逐字节 FNV-1a，并对每个基础码追加 0xff 分隔。
+
+加载后额外建立内存索引：
+
+- `exact_index`：开放寻址哈希表，精确基础码查询，容量取基础码数量的下一个 2 的幂
+  且约为两倍；
+- `base_by_length`：按基础码字节长度分组的下标列表，用于
+  `has_base_of_length_with_prefix` 和指定长度前缀查询；
+- 前缀查询在有序基础码上做下界二分，再扫描匹配项；
+- 所有内部比较直接使用字节切片，避免反复 UTF-8 解码。
+
+旧前缀树已经移除，当前不存在 `prefix_tree.bin` 或 `PrefixTree` 模块。
+
+## 5. Decoder 查询流程
+
+入口是 `Decoder::query_at`，依次执行：
+
+1. 转小写；拒绝空输入、超过 `max_input_len`（默认 32 键）或非 ASCII 字母；
+2. `decode_complete`：动态规划切分输入，生成完整候选路径；
+3. 生成预测候选；
+4. 生成部分选择候选；
+5. 依次合并完整、预测、部分选择，按文本去重；
+6. 返回候选列表，不截断最后的部分选择组。
+
+### 5.1 完整候选
+
+每个 token 是：
+
+```text
+2 键双拼 + 0..2 键可选形码
+```
+
+兼容小鹤形码的取码方式；形码只用于消歧、分词和提示。完整候选由 DP 将多个词 token
+拼接，支持单字、词和多词组合。默认：
+
+```text
+max_chars = 8
+max_words_per_base = 64
+max_multiword_candidates = 20
+```
+
+基础分使用归一化 log 概率：
+
+```text
+word_score = ln(weight / total_weight)
+char_score = ln(freq / total_freq)
+```
+
+形码标记有先验：第三个形码键有惩罚，非末字标记有惩罚，分词边界有惩罚（默认
+`segmentation_penalty = -0.8`）。
+
+多词候选需要 LM：
+
+- `sentence_lm_threshold = -8.0`；
+- 低于阈值视为低质量句子隐藏；
+- 没有 LM 时默认隐藏多词候选，完整单词和部分选择仍可用；
+- `allow_multiword_without_lm` 仅用于测试。
+
+### 5.2 预测候选
+
+预测只用当前输入，不做下一词预测。两条路径：
+
+- 输入只有一个键：`half_syllable_single_char_predictions`，预测以该键开头的常用单字；
+- 多键：`half_syllable_word_predictions`，把最后一键当作下一个字的半音，补出可能
+  的第二键，再复用完整解码，限定为单词候选（不生成多词句子）。
+
+预测候选的排序仍然受候选分、用户计数影响；预测候选被选中时学习权重是 0.5。
+
+### 5.3 部分选择
+
+输入长度至少 3 时生成。首个 token 只消费输入前缀，剩余输入交给下一段：
+
+- 首字候选不限数量，放在最后；
+- 首词候选最多 5 个；
+- 部分选择整体排在完整和预测之后；
+- 不做最后组截断，保证生僻字兜底能翻到后面的页。
+
+## 6. 用户记忆
+
+`UserMemory` 保存三部分：
+
+```text
+counts       文本 -> 选择计数
+words        半永久用户词
+provisional  临时用户词
+```
+
+计数相关：
+
+- 选择一个候选按候选排名给权重：rank 0 为 1.0，rank < 10 为 0.8，其余为 0.5；
+- 预测候选权重再乘 `prediction_user_weight = 0.5`；
+- 多步选择额外给完整文本一次计数；
+- 被跳过的候选通过 `coxhup_learn_rejection` 每次减去
+  `negative_feedback_weight = 0.2`，最低为 0；
+- 计数按 90 天半衰期衰减，低于 0.01 删除；
+- 文件年龄不足一天时不衰减，避免测试和短时间反复加载改变结果。
+
+用户词：
+
+- 新组出的多步词先进入临时库；
+- 普通用户词考察 `user_word_promotion_threshold = 2.0` 后晋升；
+- 疑似句子（较长或包含多词 step）考察
+  `sentence_word_promotion_threshold = 8.0`；
+- 初始权重：半永久 1,000,000，临时 300,000；
+- 用户词不随计数衰减删除。
+
+排序增益：
+
+```text
+user_boost = 0.6
+count >= 2.0 时额外增加 user_high_frequency_boost = 0.8
+再叠加 ln(1 + count) * 0.8
+```
+
+即高频候选只在已有候选中提高排序，不会凭空生成候选。
+
+### 6.1 手动删除
+
+`user_memory.exe` 支持：
+
+```text
+list
+remove-count <text>
+remove-word <text>
+reset
+```
+
+候选窗内删除当前高亮候选：
+
+```text
+Ctrl+Shift+Delete
+```
+
+对应 `Decoder::forget_candidate`：
+
+1. `remove_word(text)` 删除临时和半永久用户词；
+2. `remove_count(text)` 删除计数；
+3. 有变化时保存到 `user_path`；
+4. Lua 调用 `context:refresh_non_confirmed_composition()` 刷新候选。
+
+快捷键只在候选菜单打开、高亮候选存在且能在 Lua `state.meta` 中匹配到 coxhup
+候选时生效。按键识别要求 `Ctrl`、`Shift` 按下、`Alt` 未按下且键名为 Delete；
+Rime 的修饰键顺序可能不同，因此不直接比较完整字符串。
+
+## 7. C ABI 和 Lua bridge
+
+`src/ffi.rs` 导出：
+
+```c
+CoxhupSession* coxhup_open(const char* data_dir, const char* user_memory_path);
+void coxhup_close(CoxhupSession* session);
+char* coxhup_query(CoxhupSession* session, const char* input, size_t caret);
+void coxhup_learn_commit(CoxhupSession* session, const char* input,
+                         const char* text, const char* selections_tsv);
+void coxhup_learn_rejection(CoxhupSession* session, const char* texts_tsv);
+int coxhup_forget_candidate(CoxhupSession* session, const char* text);
+void coxhup_free_string(char* value);
+```
+
+FFI 优先加载 `data_dir/lexicon.bin`；没有时回退到 `word_lexicon.tsv`。有
+`data_dir/lm.gram` 时自动配置 `DecoderConfig::language_model`。
+
+Lua bridge 暴露：
+
+```lua
+open(data_dir, user_memory, rust_dll)
+query(session, input, caret)
+learn(session, input, text, selections_tsv)
+reject(session, texts_tsv)
+forget(session, text)
+close(session)
+```
+
+候选查询结果为 TSV：
+
+```text
+text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base
+```
+
+Lua 适配层把 Rust 候选转换为 Rime `Candidate`，并维护：
+
+```lua
+state.meta[key] = { input, start, end_pos, text, segments, consumed,
+                    predicted, rank, base }
+```
+
+`key` 由完整输入、候选在输入中的起止位置和候选文本组成。选择/提交时，适配层用
+`find_chain` 重建多步选择链，调用 `learn`；同段中排名更高但未被选中的候选调用
+`reject`。
+
+## 8. Rime schema 与 UI
+
+开发 schema：
+
+```text
+rime-user/coxhup.schema.yaml
+```
+
+打包 schema：
+
+```text
+rime-integration/schema/coxhup-package.schema.yaml
+```
+
+处理器顺序：
+
+```text
+ascii_composer
+recognizer
+key_binder
+speller
+punctuator
+selector
+navigator
+lua_processor@coxhup_forget
+express_editor
+```
+
+`lua_processor@coxhup_forget` 必须在 `express_editor` 前，才能先于编辑器处理
+`Ctrl+Shift+Delete`。
+
+主题在 `rime-user/weasel.custom.yaml`：
+
+```text
+horizontal: true
+inline_preedit: true
+font_point: 11
+label_font_point: 10
+comment_font_point: 10
+```
+
+输入显示在目标程序中，候选窗只显示候选和注释。每页 7 个候选由
+`default.custom.yaml` 的 `menu/page_size: 7` 控制。
+
+打包 schema 使用相对路径：
+
+```yaml
+coxhup:
+  bridge: lua/coxhup_bridge.dll
+  rust_dll: lua/coxhup.dll
+  data_dir: data
+  user_memory: user_memory.tsv
+```
+
+开发 schema 使用 `D:/code/coxhup/...` 绝对路径；部署时使用打包版本。
+
+## 9. 构建和打包
+
+Rust：
+
+```powershell
+cargo build --release
+cargo run --release --bin build_lexicon
+```
+
+Lua bridge（清理前使用的构建方式）：
+
+```powershell
+call "D:\Application\visual_studio\VC\Auxiliary\Build\vcvars64.bat"
+cl /nologo /std:c++17 /EHsc /utf-8 /LD `
+  /I <lua-headers> /I rime-integration\include `
+  rime-integration\lua\coxhup_bridge.cc `
+  /Fe:target\coxhup_bridge.dll `
+  /link target\rime_lua.lib
+```
+
+`target/rime_lua.lib` 可从当前 Weasel 的 `rime.dll` 导出生成，Lua 头文件来自
+Lua 5.4。当前仓库不包含这些构建依赖。
+
+打包：
+
+```powershell
+.\scripts\package.ps1
+```
+
+输出：
+
+```text
+target/rime-user-package/rime-user
+target/rime-user-package/rime-user.zip
+```
+
+发布环境把包安装到默认 Rime 用户目录 `%APPDATA%\Rime`，并运行
+`WeaselDeployer.exe /deploy`。
+
+## 10. 测试
+
+```powershell
+$env:TEMP = (Resolve-Path 'target\test-tmp').Path
+$env:TMP = $env:TEMP
+cargo test --release
+
+.\scripts\run-rime-regression.ps1
+```
+
+Rust 测试覆盖词表解析、候选、预测、部分选择、学习、计数、删除和 FFI；
+Rime 回归使用真实 `rime.dll`，覆盖候选、提示、前缀选择、用户词落盘和
+`Ctrl+Shift+Delete`。真实回归需要 `upstream/rime-librime` 头文件、LM 数据和
+Weasel 安装目录。
+
+## 11. 已做的取舍
+
+- 不增加下一词预测：常用词由完整编码、形码、LM 和用户记忆解决；生僻词由部分选择
+  和用户记忆解决。
+- 不使用自建前端：Rime/Weasel 负责输入显示、候选窗、翻页和上屏。
+- 不把前缀树作为运行时依赖：紧凑词表加轻量索引在保持毫秒级查询的同时降低内存。
+- 用户删除快捷键不弹确认框：候选窗内立即生效，且只匹配 coxhup 候选。
+- 用户记忆独立于静态词表，手动删除不会修改 `word_lexicon.tsv`。
+
+## 12. 当前已知限制
+
+- `Ctrl+Alt+Delete` 被 Windows 占用，不能作为输入法快捷键。
+- 删除记忆快捷键没有撤销。
+- 没有 LM 时多词候选默认隐藏。
+- 名字等未登录词第一次需要逐字选择，此后才能由用户记忆加速。
+- 当前仓库已删除 `upstream/` 和 `target/`，重新构建 bridge/回归工具前需要恢复
+  Lua 头文件、librime 头文件和 `rime_lua.lib`。
