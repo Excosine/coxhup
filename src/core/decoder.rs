@@ -237,13 +237,10 @@ impl Decoder {
         // 整串是词/短语，或整串没有完整候选时，才附上前缀候选，用于两步组词。
         let add_prefix = full.is_empty() || full.iter().any(|path| path.text.chars().count() >= 2);
 
-        // 预测只在整串没有完整候选时启动：避免和“最后键是形码还是下一字音码”的
-        // 完整解析混在一起。
-        let predictions = if full.is_empty() {
-            self.predictions_for(s, &mut cache)
-        } else {
-            Vec::new()
-        };
+        // 预测不再只在完整候选为空时启动：最后一个键始终可以尝试当作
+        // “下一字半音”，前面的输入 + 这个半音能对上一个词条就给出预测。
+        // 例如 ksb(空) + g(格的首键) 会同时给出 空 和 空格(e)。
+        let predictions = self.predictions_for(s, &mut cache);
 
         // 后半截已经无法解析的前缀回退只服务于预测状态；普通错码不靠前缀
         // 制造“看似可用”的部分候选。
@@ -260,23 +257,9 @@ impl Decoder {
             for candidate in self.candidates_from_paths(&full, s.len(), None, caret) {
                 push_unique(&mut out, &mut seen, candidate);
             }
-        } else {
-            for prediction in predictions {
-                let hint = if caret == s.len() {
-                    Some(prediction.key.clone())
-                } else {
-                    None
-                };
-                let candidate = Candidate {
-                    text: prediction.text,
-                    hint,
-                    consumed: s.len(),
-                    predicted: Some(prediction.key),
-                    segments: prediction.path.segments.clone(),
-                    base: Some(prediction.path.base.clone()),
-                };
-                push_unique(&mut out, &mut seen, candidate);
-            }
+        }
+        for candidate in self.candidates_from_predictions(&predictions, s.len(), caret) {
+            push_unique(&mut out, &mut seen, candidate);
         }
 
         if let Some((len, paths)) = prefix {
@@ -575,6 +558,29 @@ impl Decoder {
                 predicted: predicted.map(str::to_string),
                 segments: path.segments.clone(),
                 base: Some(path.base.clone()),
+            })
+            .collect()
+    }
+
+    fn candidates_from_predictions(
+        &self,
+        predictions: &[PredictionPath],
+        consumed: usize,
+        caret: usize,
+    ) -> Vec<Candidate> {
+        predictions
+            .iter()
+            .map(|prediction| Candidate {
+                text: prediction.text.clone(),
+                hint: if caret == consumed {
+                    Some(prediction.key.clone())
+                } else {
+                    None
+                },
+                consumed,
+                predicted: Some(prediction.key.clone()),
+                segments: prediction.path.segments.clone(),
+                base: Some(prediction.path.base.clone()),
             })
             .collect()
     }
@@ -1219,12 +1225,18 @@ mod tests {
     }
 
     #[test]
-    fn prediction_needs_no_complete_candidate_and_two_characters() {
+    fn predictions_are_added_with_complete_candidates() {
         let d = decoder();
-        // bir 已经是完整的单字候选（俾/佖），不预测“比如”。
+        // bir 有完整单字候选（俾/佖），但最后键 r 也可以视为 ru 的半音，
+        // 因此同时预测 比如(u)。
         let c = d.candidates("bir");
-        assert_eq!(texts(&c), vec!["俾", "佖"]);
-        assert!(c.iter().all(|x| x.predicted.is_none()));
+        assert_eq!(texts(&c), vec!["俾", "佖", "比如"]);
+        assert!(c[0].predicted.is_none());
+        assert!(c[1].predicted.is_none());
+        let biru = find(&c, "比如");
+        assert_eq!(biru.predicted.as_deref(), Some("u"));
+        assert_eq!(biru.hint.as_deref(), Some("u"));
+        assert_eq!(biru.consumed, 3);
         // 单独一个首键做半音节预测：按常用字（字频）顺序给出单字。
         let c = d.candidates("b");
         assert_eq!(texts(&c), vec!["比", "毙", "俾", "佖"]);

@@ -51,19 +51,22 @@ fn single_char_lists_and_narrowing() {
     assert!(out.contains(" 3. 毕  (b)"), "output:\n{out}");
     assert!(out.contains("共 69 个候选"), "output:\n{out}");
 
-    // bib：多 1 个去重键，收窄到 8 个；提示只剩未输入的 b
+    // bib：8 个完整单字候选之后，末键 b 也作为半音节给出词预测。
     assert!(out.contains(" 1. 比  (b)"), "output:\n{out}");
-    assert!(out.contains("共 8 个候选"), "output:\n{out}");
+    assert!(out.contains(" 9. 必备  (w)"), "output:\n{out}");
+    assert!(out.contains("共 38 个候选"), "output:\n{out}");
 
-    // bibb：标记已完整，没有后续提示；仍然列出全部候选，不自动上屏
+    // bibb：完整单字候选之后，也有半音节预测。
     assert!(out.contains(" 1. 比\n"), "output:\n{out}");
     assert!(out.contains(" 2. 毙\n"), "output:\n{out}");
-    assert!(out.contains("共 4 个候选"), "output:\n{out}");
+    assert!(out.contains(" 5. 比比  (i)"), "output:\n{out}");
+    assert!(out.contains("共 7 个候选"), "output:\n{out}");
 
-    // bir：收窄到 俾/佖
+    // bir：完整单字之后，r 也可以视为下一字半音，预测 比如(u)。
     assert!(out.contains(" 1. 俾  (u)"), "output:\n{out}");
     assert!(out.contains(" 2. 佖  (b)"), "output:\n{out}");
-    assert!(out.contains("共 2 个候选"), "output:\n{out}");
+    assert!(out.contains(" 3. 比如  (u)"), "output:\n{out}");
+    assert!(out.contains("共 18 个候选"), "output:\n{out}");
 
     // biru：两字词“比如”排在单字“俾”之前；之后附带前缀候选（bi 的单字）
     assert!(out.contains(" 1. 比如  (n)"), "output:\n{out}");
@@ -115,12 +118,18 @@ fn multi_word_candidates() {
 #[test]
 fn prefix_candidates_allow_two_step_composition() {
     let out = run_cli("ufp\nufpli\n", &[]);
-    assert_eq!(
-        out,
-        concat!(
-            " 1. 神  (u)\n 2. 身  (p)\n共 2 个候选\n",
-            " 1. 神力  (v)\n 2. 身历  (i)\n 3. 神\n 4. 身\n共 4 个候选\n"
-        )
+    // 末键 p 也作为半音预测，ufp 在 神/身 之后还有一批预测词。
+    assert!(
+        out.contains(" 1. 神  (u)\n 2. 身  (p)\n 3. 审批  (i)"),
+        "output:\n{out}"
+    );
+    assert!(
+        out.contains("共 25 个候选（显示前 20 个）"),
+        "output:\n{out}"
+    );
+    assert!(
+        out.contains(" 1. 神力  (v)\n 2. 身历  (i)\n 3. 神\n 4. 身\n共 4 个候选\n"),
+        "output:\n{out}"
     );
 }
 
@@ -128,7 +137,11 @@ fn prefix_candidates_allow_two_step_composition() {
 fn half_typed_pinyin_prediction() {
     let out = run_cli("qrm\nqrml\nq\n", &[]);
     assert!(
-        out.contains(" 1. 权  (y)\n 2. 棬  (v)\n共 2 个候选"),
+        out.contains(" 1. 权  (y)\n 2. 棬  (v)\n 3. 全面  (m)"),
+        "output:\n{out}"
+    );
+    assert!(
+        out.contains("共 29 个候选（显示前 20 个）"),
         "output:\n{out}"
     );
     assert!(
@@ -200,7 +213,7 @@ fn multi_marker_and_unified_hints() {
         out,
         concat!(
             " 1. 权利  (h)\n 2. 权力  (v)\n 3. 权\n 4. 棬\n共 4 个候选\n",
-            " 1. 权力  (p)\n 2. 权\n 3. 棬\n共 3 个候选\n",
+            " 1. 权力  (p)\n 2. 权利状  (l)\n 3. 权利者  (e)\n 4. 权\n 5. 棬\n共 5 个候选\n",
             " 1. 权利  (d)\n 2. 权\n 3. 棬\n共 3 个候选\n"
         )
     );
@@ -281,7 +294,12 @@ fn real_decoder_two_step_composition_and_prediction() {
     )
     .expect("load real decoder data");
 
-    // 半音码预测：qrml 补 i 后得到权利/权力；qrm 已经有完整单字，不预测。
+    // 半音码预测：qrml 补 i 后得到权利/权力；qrm 的完整单字和预测同时存在。
+    let qrm = decoder.candidates("qrm");
+    assert!(qrm.iter().any(|c| c.text == "权" && c.predicted.is_none()));
+    assert!(qrm
+        .iter()
+        .any(|c| c.text == "全面" && c.predicted.as_deref() == Some("m")));
     let qrml = decoder.candidates("qrml");
     let power = qrml
         .iter()
@@ -291,10 +309,27 @@ fn real_decoder_two_step_composition_and_prediction() {
     assert_eq!(power.predicted.as_deref(), Some("i"));
     // 预测只来自词表；权+莉不是词，不能在预测阶段被拼出来。
     assert!(qrml.iter().all(|c| c.text != "权莉"));
-    assert!(decoder
-        .candidates("qrm")
+
+    // 完整候选存在时也要做“末键视为半音”的预测：ksb(空) + g(格首键)
+    // 同时给出 空 和 空格(e)。
+    let ksbg = decoder.candidates("ksbg");
+    assert!(ksbg.iter().any(|c| c.text == "空" && c.predicted.is_none()));
+    let kongge = ksbg
         .iter()
-        .all(|c| c.predicted.is_none()));
+        .find(|c| c.text == "空格")
+        .expect("空格 predicted from ksbg");
+    assert_eq!(kongge.predicted.as_deref(), Some("e"));
+    assert_eq!(kongge.hint.as_deref(), Some("e"));
+    assert_eq!(kongge.consumed, 4);
+
+    // 非二字词同样支持：江泽民同志的后半音预测。
+    let five = decoder.candidates("jlzembtsv");
+    let jiang = five
+        .iter()
+        .find(|c| c.text == "江泽民同志")
+        .expect("江泽民同志 predicted");
+    assert_eq!(jiang.predicted.as_deref(), Some("i"));
+    assert_eq!(jiang.hint.as_deref(), Some("i"));
 
     // 两步自组词：ufpli → 神（消费 ufp）→ 里（消费 li）→ 整体上屏神里。
     let mut ime = VirtualIme::new();
