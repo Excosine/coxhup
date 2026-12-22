@@ -15,10 +15,10 @@ patch:
     label_font_point: 11
     comment_font_point: 11
     layout:
-      margin_x: 8
+      margin_x: 10
       margin_y: 8
       spacing: 10
-      candidate_spacing: 16
+      candidate_spacing: 8
       border: 2
       corner_radius: 10
       round_corner: 8
