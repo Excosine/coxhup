@@ -59,5 +59,8 @@
 Rime translator/filter（Rust 核心通过 C ABI 或 C++ 插件桥接），并移除占位词表。
 届时 `default.custom.yaml`、用户目录隔离和部署/日志流程仍可复用。
 
+插件桥接骨架已放在仓库的 [rime-coxhup](../rime-coxhup/README.md)，其中包含
+Rust C ABI、`coxhup_translator` C++ 组件、schema 模板和 Windows 加载限制说明。
+
 开发日志在 `%TEMP%\rime.weasel`；可在 `HKCU\Software\Rime\Weasel` 设置
 `LogLevel`（DWORD，非零启用）。

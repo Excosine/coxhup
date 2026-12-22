@@ -6,3 +6,4 @@ edition = "2021"
 [lib]
 name = "coxhup"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]

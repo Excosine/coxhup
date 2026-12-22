@@ -1,6 +1,7 @@
 /build/
 /user.yaml
 /installation.yaml
+/weasel.custom.yaml
 /sync/
 /snapshot/
 /*.userdb/

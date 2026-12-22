@@ -1,0 +1,37 @@
+#ifndef COXHUP_FFI_H_
+#define COXHUP_FFI_H_
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct CoxhupSession CoxhupSession;
+
+/*
+ * Open a coxhup decoder from data_dir.
+ *
+ * data_dir must contain base_table.tsv, char_freq.tsv, word_lexicon.tsv;
+ * prefix_tree.bin and user_memory.tsv are optional.  If user_memory_path is
+ * NULL, data_dir/user_memory.tsv is used.
+ */
+CoxhupSession* coxhup_open(const char* data_dir, const char* user_memory_path);
+void coxhup_close(CoxhupSession* session);
+
+/*
+ * Query candidates.  Returns a newly allocated UTF-8 TSV string with records:
+ *
+ *   text <TAB> hint <TAB> consumed <TAB> predicted <LF>
+ *
+ * caret is a byte offset into input.  Returns NULL on invalid arguments.
+ * Free the result with coxhup_free_string().
+ */
+char* coxhup_query(CoxhupSession* session, const char* input, size_t caret);
+void coxhup_free_string(char* value);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // COXHUP_FFI_H_
