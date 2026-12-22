@@ -25,27 +25,36 @@ pub struct LearningRecord {
     pub selections: Vec<LearningSelection>,
 }
 
-/// 用户自组词条目：保存实际使用的基础双拼码和用户权重。
+/// 用户自组词条目。临时库和半永久库共用这个结构。
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserWord {
     pub text: String,
     pub base: String,
     pub weight: f64,
+    /// 考察期内的加权使用次数；达到阈值后从临时库晋升。
+    pub observations: f64,
+    /// 是否疑似句子（多步组成、且文本较长等）。疑似句子使用更严格阈值。
+    pub suspected_sentence: bool,
 }
 
-/// 用户记忆：候选/词的选择计数 + 用户自组词。
+/// 用户记忆：候选/词的选择计数 + 临时用户库 + 半永久用户库。
 ///
-/// 基础静态词表不改；这里只保存用户自己的增量。
+/// 基础静态词表不改；多步一次性组出来的句子先进入临时库，反复使用后
+/// 才晋升半永久库，避免一次性句子污染长期用户词。
 #[derive(Debug, Clone, Default)]
 pub struct UserMemory {
     counts: HashMap<String, f64>,
+    /// 半永久用户词。
     words: Vec<UserWord>,
+    /// 考察期临时用户词。
+    provisional: Vec<UserWord>,
 }
 
 impl UserMemory {
-    /// 第一版用户词初始权重。与静态词表共用归一化，但用户词应当有足够的
-    /// 初始竞争力；后续可通过 `record` 继续提升。
+    /// 半永久用户词初始权重。与静态词表共用归一化。
     pub const DEFAULT_WORD_WEIGHT: f64 = 1_000_000.0;
+    /// 临时用户词权重，低于半永久词，避免一次性组合过度抢占。
+    pub const DEFAULT_PROVISIONAL_WEIGHT: f64 = 300_000.0;
 
     pub fn count(&self, text: &str) -> f64 {
         self.counts.get(text).copied().unwrap_or(0.0)
@@ -66,21 +75,43 @@ impl UserMemory {
         *self.counts.entry(text.to_string()).or_insert(0.0) += weight;
     }
 
+    /// 半永久用户词。
     pub fn words(&self) -> &[UserWord] {
         &self.words
     }
 
+    /// 临时（考察期）用户词。
+    pub fn provisional_words(&self) -> &[UserWord] {
+        &self.provisional
+    }
+
+    /// 查询时临时库和半永久库都参与，半永久词优先。
+    pub fn all_words(&self) -> impl Iterator<Item = &UserWord> {
+        self.words.iter().chain(self.provisional.iter())
+    }
+
     pub fn words_for_base(&self, base: &str) -> Vec<&UserWord> {
-        self.words.iter().filter(|word| word.base == base).collect()
+        self.all_words().filter(|word| word.base == base).collect()
     }
 
     pub fn has_word(&self, text: &str, base: &str) -> bool {
+        self.all_words()
+            .any(|word| word.text == text && word.base == base)
+    }
+
+    pub fn has_permanent_word(&self, text: &str, base: &str) -> bool {
         self.words
             .iter()
             .any(|word| word.text == text && word.base == base)
     }
 
-    /// 添加用户词；同一文本和基础码已存在时提升权重。
+    pub fn has_provisional_word(&self, text: &str, base: &str) -> bool {
+        self.provisional
+            .iter()
+            .any(|word| word.text == text && word.base == base)
+    }
+
+    /// 显式添加半永久用户词；同一文本和基础码已存在时提升权重。
     pub fn add_word(&mut self, text: &str, base: &str) {
         if text.is_empty() || base.is_empty() {
             return;
@@ -97,7 +128,90 @@ impl UserMemory {
             text: text.to_string(),
             base: base.to_string(),
             weight: Self::DEFAULT_WORD_WEIGHT,
+            observations: 0.0,
+            suspected_sentence: false,
         });
+    }
+
+    /// 多步组词：第一次进入临时库；之后每次使用累计考察次数，达标才晋升。
+    pub fn record_user_word(
+        &mut self,
+        text: &str,
+        base: &str,
+        suspected_sentence: bool,
+        normal_threshold: f64,
+        sentence_threshold: f64,
+    ) {
+        if text.is_empty() || base.is_empty() {
+            return;
+        }
+        if self
+            .words
+            .iter()
+            .any(|word| word.text == text && word.base == base)
+        {
+            return;
+        }
+        if let Some(pos) = self
+            .provisional
+            .iter()
+            .position(|word| word.text == text && word.base == base)
+        {
+            self.provisional[pos].observations += 1.0;
+            self.provisional[pos].suspected_sentence |= suspected_sentence;
+            self.maybe_promote(pos, normal_threshold, sentence_threshold);
+            return;
+        }
+        self.provisional.push(UserWord {
+            text: text.to_string(),
+            base: base.to_string(),
+            weight: Self::DEFAULT_PROVISIONAL_WEIGHT,
+            observations: 1.0,
+            suspected_sentence,
+        });
+        let pos = self.provisional.len() - 1;
+        self.maybe_promote(pos, normal_threshold, sentence_threshold);
+    }
+
+    /// 单步选中了临时用户词时也累计考察次数，不新建用户词。
+    pub fn observe_user_word(
+        &mut self,
+        text: &str,
+        base: Option<&str>,
+        normal_threshold: f64,
+        sentence_threshold: f64,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(pos) = self
+            .provisional
+            .iter()
+            .position(|word| word.text == text && base.map_or(true, |b| word.base == b))
+        {
+            self.provisional[pos].observations += 1.0;
+            self.maybe_promote(pos, normal_threshold, sentence_threshold);
+        }
+    }
+
+    fn maybe_promote(&mut self, pos: usize, normal_threshold: f64, sentence_threshold: f64) {
+        let threshold = if self.provisional[pos].suspected_sentence {
+            sentence_threshold
+        } else {
+            normal_threshold
+        };
+        if self.provisional[pos].observations + f64::EPSILON < threshold {
+            return;
+        }
+        let mut word = self.provisional.remove(pos);
+        word.weight = word.weight.max(Self::DEFAULT_WORD_WEIGHT);
+        if !self
+            .words
+            .iter()
+            .any(|existing| existing.text == word.text && existing.base == word.base)
+        {
+            self.words.push(word);
+        }
     }
 
     /// 读取用户记忆文件；文件不存在时返回空记忆。
@@ -129,6 +243,13 @@ impl UserMemory {
                         memory.counts.insert(cols[2].to_string(), count);
                     }
                 }
+                Some("P") if cols.len() == 6 => {
+                    memory.provisional.push(parse_word(&cols, line_no, false)?);
+                }
+                Some("W") if cols.len() == 6 => {
+                    memory.words.push(parse_word(&cols, line_no, true)?);
+                }
+                // 兼容第一版用户记忆：W 只有 weight/base/text。
                 Some("W") if cols.len() == 4 => {
                     let weight: f64 = cols[1].parse().map_err(|_| TableError::Parse {
                         line: line_no,
@@ -139,6 +260,8 @@ impl UserMemory {
                             text: cols[3].to_string(),
                             base: cols[2].to_string(),
                             weight,
+                            observations: 0.0,
+                            suspected_sentence: false,
                         });
                     }
                 }
@@ -161,24 +284,80 @@ impl UserMemory {
                     .map_err(|e| TableError::Io(format!("{}: {e}", parent.display())))?;
             }
         }
-        let mut out = String::from("# coxhup user memory v1\nV\t1\n");
+        let mut out = String::from("# coxhup user memory v2\nV\t2\n");
         let mut counts: Vec<(&String, &f64)> = self.counts.iter().collect();
         counts.sort_by(|a, b| a.0.cmp(b.0));
         for (text, count) in counts {
             out.push_str(&format!("C\t{count}\t{text}\n"));
         }
+        // 临时库
+        let mut provisional: Vec<&UserWord> = self.provisional.iter().collect();
+        provisional.sort_by(|a, b| a.text.cmp(&b.text).then_with(|| a.base.cmp(&b.base)));
+        for word in provisional {
+            out.push_str(&format_word("P", word));
+        }
+        // 半永久库
         let mut words: Vec<&UserWord> = self.words.iter().collect();
         words.sort_by(|a, b| a.text.cmp(&b.text).then_with(|| a.base.cmp(&b.base)));
         for word in words {
-            out.push_str(&format!(
-                "W\t{}\t{}\t{}\n",
-                word.weight, word.base, word.text
-            ));
+            out.push_str(&format_word("W", word));
         }
         std::fs::write(path, out)
             .map_err(|e| TableError::Io(format!("{}: {e}", path.display())))?;
         Ok(())
     }
+}
+
+fn parse_word(cols: &[&str], line_no: usize, permanent: bool) -> Result<UserWord, TableError> {
+    let weight: f64 = cols[1].parse().map_err(|_| TableError::Parse {
+        line: line_no,
+        message: format!("用户词权重不是数字: {:?}", cols[1]),
+    })?;
+    let observations: f64 = cols[4].parse().map_err(|_| TableError::Parse {
+        line: line_no,
+        message: format!("用户词考察次数不是数字: {:?}", cols[4]),
+    })?;
+    let suspected = match cols[5] {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        other => {
+            return Err(TableError::Parse {
+                line: line_no,
+                message: format!("用户词句子标记必须是 0/1: {other:?}"),
+            })
+        }
+    };
+    if !(weight.is_finite() && weight > 0.0 && observations.is_finite() && observations >= 0.0) {
+        return Err(TableError::Invalid {
+            line: line_no,
+            message: "用户词权重/考察次数不合法".to_string(),
+        });
+    }
+    if !permanent && cols[0] != "P" {
+        return Err(TableError::Parse {
+            line: line_no,
+            message: "临时用户词行标记错误".to_string(),
+        });
+    }
+    Ok(UserWord {
+        text: cols[3].to_string(),
+        base: cols[2].to_string(),
+        weight,
+        observations,
+        suspected_sentence: suspected,
+    })
+}
+
+fn format_word(kind: &str, word: &UserWord) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\n",
+        kind,
+        word.weight,
+        word.base,
+        word.text,
+        word.observations,
+        if word.suspected_sentence { 1 } else { 0 }
+    )
 }
 
 #[cfg(test)]
@@ -209,5 +388,27 @@ mod tests {
         assert_eq!(loaded.count("比如"), 2.0);
         assert!(loaded.has_word("神里", "ufli"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn provisional_words_promote_with_stricter_sentence_threshold() {
+        let mut memory = UserMemory::default();
+        // 普通两字组合：一次进入临时库，第二次晋升。
+        memory.record_user_word("神里", "ufli", false, 2.0, 8.0);
+        assert!(memory.has_provisional_word("神里", "ufli"));
+        assert!(!memory.has_permanent_word("神里", "ufli"));
+        memory.record_user_word("神里", "ufli", false, 2.0, 8.0);
+        assert!(memory.has_permanent_word("神里", "ufli"));
+        assert!(!memory.has_provisional_word("神里", "ufli"));
+
+        // 疑似句子：一次不够，需要 8 次考察。
+        memory.record_user_word("守住歹徒", "uzvuddtu", true, 2.0, 8.0);
+        for _ in 0..6 {
+            memory.record_user_word("守住歹徒", "uzvuddtu", true, 2.0, 8.0);
+        }
+        assert!(memory.has_provisional_word("守住歹徒", "uzvuddtu"));
+        assert!(!memory.has_permanent_word("守住歹徒", "uzvuddtu"));
+        memory.record_user_word("守住歹徒", "uzvuddtu", true, 2.0, 8.0);
+        assert!(memory.has_permanent_word("守住歹徒", "uzvuddtu"));
     }
 }

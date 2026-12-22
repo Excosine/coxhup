@@ -49,6 +49,10 @@ pub struct DecoderConfig {
     pub soft_prune_sentences: bool,
     /// 被软剪枝的多词候选需要多少用户加权选择计数才重新出现。
     pub sentence_user_count_threshold: f64,
+    /// 普通用户词从临时库晋升半永久库的考察次数阈值。
+    pub user_word_promotion_threshold: f64,
+    /// 疑似句子的用户词从临时库晋升半永久库的考察次数阈值（更严格）。
+    pub sentence_word_promotion_threshold: f64,
     pub scoring: ScoringWeights,
 }
 
@@ -67,6 +71,8 @@ impl Default for DecoderConfig {
             long_input_k: 32,
             soft_prune_sentences: true,
             sentence_user_count_threshold: 10.0,
+            user_word_promotion_threshold: 2.0,
+            sentence_word_promotion_threshold: 8.0,
             scoring: ScoringWeights::default(),
         }
     }
@@ -382,7 +388,7 @@ impl Decoder {
                 .collect();
             {
                 let user = self.user.borrow();
-                for word in user.words() {
+                for word in user.all_words() {
                     if word.base.starts_with(&prefix) && word.base.len() == 2 * m {
                         bases.push(word.base.clone());
                     }
@@ -658,9 +664,10 @@ impl Decoder {
             return true;
         }
         let user = self.user.borrow();
-        user.words()
-            .iter()
-            .any(|word| word.base.len() == total_len && word.base.starts_with(prefix))
+        let found = user
+            .all_words()
+            .any(|word| word.base.len() == total_len && word.base.starts_with(prefix));
+        found
     }
 
     fn user_boost(&self, text: &str) -> f64 {
@@ -690,8 +697,11 @@ impl Decoder {
             choices.push((word.text.clone(), word.weight, false));
         }
         let user = self.user.borrow();
-        let take = user.words().len().min(self.config.max_words_per_base);
-        for word in user.words_for_base(base).into_iter().take(take) {
+        for word in user
+            .words_for_base(base)
+            .into_iter()
+            .take(self.config.max_words_per_base)
+        {
             choices.push((word.text.clone(), word.weight, true));
         }
         choices
@@ -1042,6 +1052,13 @@ impl Backend for Decoder {
                 None => 1.0,
             };
             user.bump_weighted(&step.text, weight);
+            // 单步选中临时用户词也算一次考察；不因此新建用户词。
+            user.observe_user_word(
+                &step.text,
+                step.base.as_deref(),
+                self.config.user_word_promotion_threshold,
+                self.config.sentence_word_promotion_threshold,
+            );
         }
         // 多步组合再记录一次完整文本，让“常被一起选”的 2+2 组合有独立权重；
         // 单步选择已经记录了候选文本，不重复加一。
@@ -1071,7 +1088,17 @@ impl Backend for Decoder {
                     .iter()
                     .any(|word| word.text == record.text)
             {
-                user.add_word(&record.text, &base);
+                // 多步组出的较长组合、或某一步本身已是多词，先视为疑似句子：
+                // 先进入临时库，且晋升半永久库需要更多次考察。
+                let suspected_sentence = record.text.chars().count() > 2
+                    || record.selections.iter().any(|step| step.segments.len() > 1);
+                user.record_user_word(
+                    &record.text,
+                    &base,
+                    suspected_sentence,
+                    self.config.user_word_promotion_threshold,
+                    self.config.sentence_word_promotion_threshold,
+                );
             }
         }
 

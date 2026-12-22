@@ -376,6 +376,9 @@ fn real_decoder_two_step_composition_and_prediction() {
         let memory = decoder.user_memory();
         assert!(memory.count("神里") > 0.0);
         assert!(memory.has_word("神里", "ufli"));
+        // 一次组出来的新词先进入临时用户库，不立刻晋升半永久库。
+        assert!(memory.has_provisional_word("神里", "ufli"));
+        assert!(!memory.has_permanent_word("神里", "ufli"));
     }
     assert!(
         decoder.candidates("ufli").iter().any(|c| c.text == "神里"),
@@ -467,7 +470,18 @@ fn prefix_selection_composes_soft_pruned_multiword() {
     }
     ime.select(&decoder, dai % coxhup::ui::PAGE_SIZE);
     assert_eq!(ime.committed(), "守住歹徒");
-    assert!(decoder.user_memory().has_word("守住歹徒", "uzvuddtu"));
+    {
+        let memory = decoder.user_memory();
+        assert!(memory.has_word("守住歹徒", "uzvuddtu"));
+        assert!(memory.has_provisional_word("守住歹徒", "uzvuddtu"));
+        assert!(!memory.has_permanent_word("守住歹徒", "uzvuddtu"));
+        let word = memory
+            .provisional_words()
+            .iter()
+            .find(|word| word.text == "守住歹徒")
+            .expect("provisional 守住歹徒");
+        assert!(word.suspected_sentence);
+    }
     assert!(decoder
         .candidates("uzvuddtu")
         .iter()

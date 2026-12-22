@@ -121,20 +121,30 @@ pub segmentation_penalty: f64,
 
 ### 最小用户记忆模型
 
-保存文本选择计数和用户词：
+保存文本选择计数、临时用户库和半永久用户库：
 
 ```rust
 struct UserWord {
     text: String,
     base: String, // 用户实际使用的基础双拼码（去掉形码）
     weight: f64,
+    observations: f64,
+    suspected_sentence: bool,
 }
 
 struct UserMemory {
     counts: HashMap<String, f64>,
-    words: Vec<UserWord>,
+    words: Vec<UserWord>,         // 半永久用户词
+    provisional: Vec<UserWord>,  // 临时（考察期）用户词
 }
 ```
+
+- 多步自组词第一次只进入临时库，不直接写半永久库；
+- 普通两字组合晋升阈值默认 `2.0`（一次进入临时库，第二次使用晋升）；
+- 多步组出的较长文本（字数 > 2）或包含多词步骤的组合标记为 `suspected_sentence`，晋升阈值默认 `8.0`；一次性输入句子不会污染半永久用户库；
+- 临时词权重 `300_000`，半永久词权重 `1_000_000`；查询时临时词也参与，但竞争力更低；
+- 单步选择临时用户词也会累计 `observations`；达到阈值后自动移到半永久库；
+- 可通过 `DecoderConfig::{user_word_promotion_threshold, sentence_word_promotion_threshold}` 调整。
 
 `CompositionRecord` 的选择步骤新增：
 
@@ -146,29 +156,34 @@ struct UserMemory {
 `Backend::learn_commit` 在上屏后接收整理后的 `LearningRecord`；`Decoder` 默认实现：
 
 1. 记录每次选择文本；
-2. 多步组合额外记录完整文本，用于组合加权；
-3. 多步组合拼出的基础码在基础词表中不存在时，加入用户词；
-4. 若配置了用户记忆路径，立即保存。
+2. 按候选排名加权，并用 `observe_user_word` 累计临时词考察；
+3. 多步组合额外记录完整文本，用于组合加权；
+4. 多步组合拼出的基础码在基础词表中不存在时，调用 `record_user_word`：新词进入临时库，疑似句子使用更严格阈值；达到阈值后晋升半永久库；
+5. 若配置了用户记忆路径，立即保存。
 
 ### 持久化
 
 `data/user_memory.tsv`（忽略进 git）格式：
 
 ```text
-# coxhup user memory v1
-V	1
+# coxhup user memory v2
+V	2
 C	<count>	<text>
-W	<weight>	<base>	<text>
+P	<weight>	<base>	<text>	<observations>	<suspected>
+W	<weight>	<base>	<text>	<observations>	<suspected>
 ```
 
-用户词的基础码来自各步选择的基础码拼接；候选排名已用于选择权重，翻页/跳过等负反馈可继续扩展该文件。
+- `P` 是临时库，`W` 是半永久库；
+- 兼容第一版 `W <weight> <base> <text>` 四列格式，按半永久词读取；
+- 用户词的基础码来自各步选择的基础码拼接；候选排名已用于选择权重，翻页/跳过等负反馈可继续扩展该文件。
 
 ### 基础层和动态层
 
 - 基础词表、基础树只读；
 - 用户词 overlay 在查询时并入词桶和预测前缀；
 - 基础词动态频率以用户选择计数增量表达，不修改 TSV；
-- 多步自组词成为用户词后，进入后续完整候选和预测候选。
+- 多步自组词成为临时用户词后即进入后续完整候选和预测候选，但需达到考察阈值才晋升半永久库；
+- 一次性句子/长组合只在临时库留下记录，不会直接污染半永久词库。
 
 ## 5. 半音节预测
 
@@ -208,4 +223,5 @@ W	<weight>	<base>	<text>
 - 单独首键与 `神` 后单键 `l` 的半音节预测列表一致；
 - `uzvuddtu` 有单分词 `守株待兔` 时 2+2 被软剪枝，但 `守住` 前缀候选仍在；用户加权足够高时 2+2 重新出现；
 - 无单分词时 `birubiru` 的完整 2+2 也默认软剪枝，只保留前缀候选；
-- 多词预测句子被过滤：`jlzembtsv` 不出现 `江泽民+童稚` 一类多词预测。
+- 多词预测句子被过滤：`jlzembtsv` 不出现 `江泽民+童稚` 一类多词预测；
+- 临时用户库/半永久用户库：普通组合第 2 次晋升，疑似句子第 8 次才晋升；一次性组句只进入临时库。
