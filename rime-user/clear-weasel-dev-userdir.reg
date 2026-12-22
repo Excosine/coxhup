@@ -1,6 +1,0 @@
-Windows Registry Editor Version 5.00
-
-; Remove coxhup development overrides and fall back to Weasel defaults.
-[HKEY_CURRENT_USER\Software\Rime\Weasel]
-"RimeUserDir"=-
-"LogLevel"=-
