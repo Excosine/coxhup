@@ -2,7 +2,7 @@ pub mod batch;
 #[cfg(windows)]
 pub mod console;
 
-use crate::core::{Backend, Candidate};
+use crate::core::{Backend, Candidate, LearningRecord, LearningSelection};
 
 pub const PAGE_SIZE: usize = 10;
 pub const PAGE_COLUMNS: usize = 5;
@@ -12,8 +12,12 @@ pub const PAGE_COLUMNS: usize = 5;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionStep {
     pub text: String,
+    /// 该次选择的词/字分词。
+    pub segments: Vec<String>,
     pub consumed: usize,
     pub predicted: Option<String>,
+    /// 该次选择实际消费的基础双拼码（去掉形码）。
+    pub base: Option<String>,
 }
 
 /// 一次完整组合的记录：原始输入、按次选择、最终上屏文本。
@@ -189,8 +193,10 @@ impl VirtualIme {
         let consumed = candidate.consumed.min(self.buffer.len());
         self.selections.push(SelectionStep {
             text: candidate.text.clone(),
+            segments: candidate.segments.clone(),
             consumed,
             predicted: candidate.predicted.clone(),
+            base: candidate.base.clone(),
         });
         self.composing.push_str(&candidate.text);
         self.buffer.drain(..consumed);
@@ -205,6 +211,22 @@ impl VirtualIme {
                 selections: std::mem::take(&mut self.selections),
                 text: text.clone(),
             };
+            let learning = LearningRecord {
+                input: record.input.clone(),
+                text: record.text.clone(),
+                selections: record
+                    .selections
+                    .iter()
+                    .map(|step| LearningSelection {
+                        text: step.text.clone(),
+                        segments: step.segments.clone(),
+                        consumed: step.consumed,
+                        predicted: step.predicted.clone(),
+                        base: step.base.clone(),
+                    })
+                    .collect(),
+            };
+            backend.learn_commit(&learning);
             self.records.push(record);
         }
         Some(candidate.text)
@@ -303,6 +325,8 @@ mod tests {
                 hint: Some(format!("h{i}")),
                 consumed: 1,
                 predicted: None,
+                segments: Vec::new(),
+                base: None,
             })
             .collect()
     }
@@ -421,12 +445,16 @@ mod tests {
                     hint: Some("s".to_string()),
                     consumed: 1,
                     predicted: None,
+                    segments: Vec::new(),
+                    base: None,
                 },
                 Candidate {
                     text: "多字候选".to_string(),
                     hint: None,
                     consumed: 1,
                     predicted: None,
+                    segments: Vec::new(),
+                    base: None,
                 },
             ],
         );
@@ -460,6 +488,8 @@ mod tests {
             hint: None,
             consumed,
             predicted: predicted.map(str::to_string),
+            segments: Vec::new(),
+            base: None,
         }
     }
 
@@ -511,13 +541,17 @@ mod tests {
             vec![
                 SelectionStep {
                     text: "神".to_string(),
+                    segments: Vec::new(),
                     consumed: 3,
                     predicted: None,
+                    base: None,
                 },
                 SelectionStep {
                     text: "里".to_string(),
+                    segments: Vec::new(),
                     consumed: 2,
                     predicted: None,
+                    base: None,
                 },
             ]
         );

@@ -4,9 +4,13 @@ use std::path::Path;
 
 pub mod decoder;
 pub mod lexicon;
+pub mod prefix_tree;
+pub mod user;
 
 pub use decoder::{Decoder, DecoderConfig, ScoringWeights};
 pub use lexicon::Lexicon;
+pub use prefix_tree::PrefixTree;
+pub use user::{LearningRecord, LearningSelection, UserMemory, UserWord};
 
 /// 码表输入行（字, 音码, 形码, 分级）。也是构建工具与字表加载之间的公共行格式。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +297,10 @@ pub struct Candidate {
     /// 预测候选补出的音码键（例如 `qrml` 预测 `权力` 时补出 `i`）。
     /// 普通完整候选和前缀候选为 `None`。
     pub predicted: Option<String>,
+    /// 该候选的分词（词 token 的文本序列），供用户记忆/后续评分使用。
+    pub segments: Vec<String>,
+    /// 该候选的基础双拼码（去掉形码），供用户自组词保存。
+    pub base: Option<String>,
 }
 
 /// 前端到后端的接口：把当前输入和光标位置交给后端，拿回候选。
@@ -305,6 +313,9 @@ pub trait Backend {
         let _ = caret;
         self.candidates(input)
     }
+
+    /// 一次完整组合上屏后，把选择信息交给后端学习。默认不记录。
+    fn learn_commit(&self, _record: &LearningRecord) {}
 }
 
 #[cfg(test)]

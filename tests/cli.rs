@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use coxhup::ui::VirtualIme;
-use coxhup::{Backend, Decoder};
+use coxhup::{Backend, Decoder, LearningRecord, LearningSelection};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_coxhup")
@@ -324,4 +324,109 @@ fn real_decoder_two_step_composition_and_prediction() {
     assert_eq!(records[0].input, "ufpli");
     assert_eq!(records[0].text, "神里");
     assert_eq!(records[0].selections.len(), 2);
+    assert_eq!(records[0].selections[0].base.as_deref(), Some("uf"));
+    assert_eq!(records[0].selections[1].base.as_deref(), Some("li"));
+
+    // 多步组出来的词进入用户组词 overlay；下次输入其基础码 ufli 应能命中。
+    {
+        let memory = decoder.user_memory();
+        assert!(memory.count("神里") > 0.0);
+        assert!(memory.has_word("神里", "ufli"));
+    }
+    assert!(
+        decoder.candidates("ufli").iter().any(|c| c.text == "神里"),
+        "用户自组词 神里 应进入候选中"
+    );
+}
+
+#[test]
+fn user_memory_persists_and_reloads() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let user_path = std::env::temp_dir().join(format!(
+        "coxhup-user-memory-integration-{}.tsv",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&user_path);
+
+    let decoder = Decoder::load_with_index(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+        None,
+        Some(&user_path),
+        coxhup::DecoderConfig::default(),
+    )
+    .expect("load decoder with user path");
+    decoder.learn_commit(&LearningRecord {
+        input: "ufpli".to_string(),
+        text: "神里".to_string(),
+        selections: vec![
+            LearningSelection {
+                text: "神".to_string(),
+                segments: vec!["神".to_string()],
+                consumed: 3,
+                predicted: None,
+                base: Some("uf".to_string()),
+            },
+            LearningSelection {
+                text: "里".to_string(),
+                segments: vec!["里".to_string()],
+                consumed: 2,
+                predicted: None,
+                base: Some("li".to_string()),
+            },
+        ],
+    });
+    drop(decoder);
+    assert!(user_path.exists());
+
+    let reloaded = Decoder::load_with_index(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+        None,
+        Some(&user_path),
+        coxhup::DecoderConfig::default(),
+    )
+    .expect("reload decoder with user path");
+    assert!(reloaded.user_memory().has_word("神里", "ufli"));
+    assert!(reloaded.candidates("ufli").iter().any(|c| c.text == "神里"));
+    let _ = std::fs::remove_file(user_path);
+}
+
+#[test]
+fn user_memory_records_selected_multiword() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let before = decoder.candidates("birubiru");
+    let target = before
+        .iter()
+        .find(|c| c.text == "必入必入")
+        .expect("candidate 必入必入")
+        .clone();
+    let record = LearningRecord {
+        input: "birubiru".to_string(),
+        text: target.text.clone(),
+        selections: vec![LearningSelection {
+            text: target.text.clone(),
+            segments: target.segments.clone(),
+            consumed: target.consumed,
+            predicted: None,
+            base: target.base.clone(),
+        }],
+    };
+    for _ in 0..20 {
+        decoder.learn_commit(&record);
+    }
+    assert_eq!(decoder.user_memory().count("必入必入"), 20.0);
+    assert!(decoder
+        .candidates("birubiru")
+        .iter()
+        .any(|c| c.text == "必入必入"));
 }

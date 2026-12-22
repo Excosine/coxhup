@@ -1,4 +1,6 @@
 /upstream/
 /target/
 /.idea/
+/data/prefix_tree.bin
+/data/user_memory.tsv
 tmp_*

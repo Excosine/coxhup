@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::core::TableError;
+use crate::core::{PrefixTree, TableError};
 
 /// 词条：词文本和词频权重。每个字的读音由词表的基础码（`Lexicon::by_base` 的键）决定，
 /// 形码从字表按字查。
@@ -17,8 +17,10 @@ pub struct WordEntry {
 #[derive(Debug, Clone)]
 pub struct Lexicon {
     by_base: HashMap<String, Vec<WordEntry>>,
-    /// 所有基础码键排序后的副本，用于“部分基础码前缀”查询（预测早期剪枝）。
+    /// 所有基础码键排序后的副本，也是前缀树 terminal 下标对应的基表。
     sorted_bases: Vec<String>,
+    /// 只读基础双拼前缀树；不存词频，不展开形码组合。
+    tree: PrefixTree,
     total_weight: f64,
     len: usize,
 }
@@ -31,6 +33,30 @@ impl Lexicon {
     }
 
     pub fn parse(text: &str) -> Result<Self, TableError> {
+        Self::parse_internal(text, true)
+    }
+
+    /// 加载词表但不构建前缀树（由外部发布构建的前缀树文件稍后挂载）。
+    pub fn load_with_tree(path: &Path, tree_path: &Path) -> Result<Self, TableError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| TableError::Io(format!("{}: {e}", path.display())))?;
+        let mut lex = Self::parse_internal(&text, false)?;
+        let tree = PrefixTree::load(tree_path)?;
+        let expected_hash = PrefixTree::bases_hash(&lex.sorted_bases);
+        if tree.base_count() != lex.sorted_bases.len() || tree.base_hash() != expected_hash {
+            return Err(TableError::Format(format!(
+                "前缀树与词表不配套: 树 base_count={} hash={:016x}，词表 base_count={} hash={:016x}",
+                tree.base_count(),
+                tree.base_hash(),
+                lex.sorted_bases.len(),
+                expected_hash
+            )));
+        }
+        lex.tree = tree;
+        Ok(lex)
+    }
+
+    fn parse_internal(text: &str, build_tree: bool) -> Result<Self, TableError> {
         let mut by_base: HashMap<String, Vec<WordEntry>> = HashMap::new();
         let mut total_weight = 0.0f64;
         let mut len = 0usize;
@@ -107,29 +133,58 @@ impl Lexicon {
         }
         let mut sorted_bases: Vec<String> = by_base.keys().cloned().collect();
         sorted_bases.sort();
+        let tree = if build_tree {
+            PrefixTree::build(&sorted_bases)
+        } else {
+            // 占位；load_with_tree 会立即用文件中的树替换。
+            PrefixTree::build(&[])
+        };
         Ok(Self {
             by_base,
             sorted_bases,
+            tree,
             total_weight,
             len,
         })
     }
 
     pub fn words_for_base(&self, base: &str) -> &[WordEntry] {
-        self.by_base.get(base).map(Vec::as_slice).unwrap_or(&[])
+        // 基础树是完整基础码的结构权威；它通过 terminal 给出排序基础码下标，
+        // 再映射到词桶。树不合法时不会凭 HashMap 凭空虚造词条。
+        let Some(idx) = self.tree.terminal_for_base(base) else {
+            return &[];
+        };
+        let Some(key) = self.sorted_bases.get(idx as usize) else {
+            return &[];
+        };
+        self.by_base.get(key).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// 返回所有以 `prefix` 开头的基础码键（排序序）。用于预测时只查看真实词表
-    /// 中可能存在的前缀，而不是逐个补第二键后完整解码。
+    /// 返回所有以 `prefix` 开头的基础码键（排序序）。由前缀树遍历得到终结点。
+    /// 用于预测时只查看真实词表中可能存在的前缀，而不是逐个补第二键后完整解码。
     pub fn bases_with_prefix(&self, prefix: &str) -> Vec<&str> {
-        let start = self
-            .sorted_bases
-            .partition_point(|base| base.as_str() < prefix);
-        self.sorted_bases[start..]
-            .iter()
-            .take_while(|base| base.starts_with(prefix))
-            .map(String::as_str)
+        self.tree
+            .terminal_indexes_with_prefix(prefix)
+            .into_iter()
+            .filter_map(|idx| self.sorted_bases.get(idx as usize).map(String::as_str))
             .collect()
+    }
+
+    pub fn has_base_prefix(&self, prefix: &str) -> bool {
+        self.tree.has_prefix(prefix)
+    }
+
+    pub fn tree(&self) -> &PrefixTree {
+        &self.tree
+    }
+
+    pub fn save_tree(&self, path: &Path) -> Result<(), TableError> {
+        self.tree.save(path)
+    }
+
+    /// 所有基础码（排序序）。用于构建/校验。
+    pub fn bases(&self) -> &[String] {
+        &self.sorted_bases
     }
 
     pub fn len(&self) -> usize {
@@ -163,6 +218,24 @@ mod tests {
         assert_eq!(l.total_weight(), 530.0);
         assert_eq!(l.bases_with_prefix("bir"), vec!["biru"]);
         assert_eq!(l.bases_with_prefix("bi"), vec!["biru", "biuw", "biwo"]);
+    }
+
+    #[test]
+    fn prefix_tree_artifact_round_trip() {
+        let text = "比如\tbi ru\t500\n俾谁\tbi uw\t10\n比我\tbi wo\t20\n";
+        let lex = Lexicon::parse(text).unwrap();
+        let dir = std::env::temp_dir();
+        let stem = format!("coxhup-lex-tree-{}", std::process::id());
+        let tsv = dir.join(format!("{stem}.tsv"));
+        let tree = dir.join(format!("{stem}.bin"));
+        std::fs::write(&tsv, text).unwrap();
+        lex.save_tree(&tree).unwrap();
+        let loaded = Lexicon::load_with_tree(&tsv, &tree).unwrap();
+        assert_eq!(loaded.bases(), lex.bases());
+        assert_eq!(loaded.words_for_base("biru")[0].text, "比如");
+        assert_eq!(loaded.bases_with_prefix("bir"), vec!["biru"]);
+        let _ = std::fs::remove_file(tsv);
+        let _ = std::fs::remove_file(tree);
     }
 
     #[test]

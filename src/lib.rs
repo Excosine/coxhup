@@ -5,6 +5,6 @@ pub mod tablegen;
 pub mod ui;
 
 pub use core::{
-    Backend, Candidate, CharTable, Decoder, DecoderConfig, Entry, Lexicon, ScoringWeights,
-    TableError,
+    Backend, Candidate, CharTable, Decoder, DecoderConfig, Entry, LearningRecord,
+    LearningSelection, Lexicon, PrefixTree, ScoringWeights, TableError, UserMemory, UserWord,
 };

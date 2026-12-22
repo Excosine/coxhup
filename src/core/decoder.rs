@@ -1,7 +1,10 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::core::{Backend, Candidate, CharInfo, CharTable, Lexicon, TableError};
+use crate::core::{
+    Backend, Candidate, CharInfo, CharTable, LearningRecord, Lexicon, TableError, UserMemory,
+};
 
 /// 打分的额外先验。词/字的基础分使用归一化后的 log 概率：
 /// 词：ln(weight / 词频总和)，字：ln(字频 / 字频总和)。
@@ -11,6 +14,8 @@ pub struct ScoringWeights {
     pub marker_len: [f64; 3],
     /// 去重标记不在最后一个字时的额外惩罚。
     pub marker_not_last: f64,
+    /// 每增加一个词边界（分词）的得分惩罚；用于抑制 2+2 等组合候选过量。
+    pub segmentation_penalty: f64,
 }
 
 impl Default for ScoringWeights {
@@ -18,6 +23,7 @@ impl Default for ScoringWeights {
         Self {
             marker_len: [0.0, 0.0, -0.3],
             marker_not_last: -0.5,
+            segmentation_penalty: -0.8,
         }
     }
 }
@@ -29,6 +35,12 @@ pub struct DecoderConfig {
     pub max_candidates: usize,
     pub k_per_state: usize,
     pub max_words_per_base: usize,
+    /// 多词组合（如 2+2）在完整候选中最多保留多少个；单字/单词候选不受此限制。
+    pub max_multiword_candidates: usize,
+    /// 用户选择计数带来的得分增益系数。
+    pub user_boost: f64,
+    /// 用户自组词的额外初始增益。
+    pub user_word_boost: f64,
     pub scoring: ScoringWeights,
 }
 
@@ -40,6 +52,9 @@ impl Default for DecoderConfig {
             max_candidates: 100,
             k_per_state: 128,
             max_words_per_base: 64,
+            max_multiword_candidates: 20,
+            user_boost: 0.6,
+            user_word_boost: 1.0,
             scoring: ScoringWeights::default(),
         }
     }
@@ -59,6 +74,9 @@ pub struct Decoder {
     config: DecoderConfig,
     char_log_total: f64,
     word_log_total: f64,
+    /// 用户记忆独立于静态词表；`RefCell` 让 `Backend::learn_commit(&self)` 能更新它。
+    user: RefCell<UserMemory>,
+    user_path: Option<PathBuf>,
 }
 
 /// 候选拼写中一个字结束的位置。`pinyin_end..char_end` 是这个字已经输入的
@@ -77,6 +95,8 @@ struct TokenOption {
     char_len: usize,
     score: f64,
     spans: Vec<HintSpan>,
+    base: String,
+    segments: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +104,8 @@ struct PartialPath {
     score: f64,
     text: String,
     spans: Vec<HintSpan>,
+    base: String,
+    segments: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +113,8 @@ struct CandidatePath {
     text: String,
     score: f64,
     spans: Vec<HintSpan>,
+    base: String,
+    segments: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,9 +126,14 @@ struct PredictionPath {
 
 impl Decoder {
     pub fn load(base_table: &Path, char_freq: &Path, lexicon: &Path) -> Result<Self, TableError> {
-        let chars = CharTable::load(base_table, char_freq)?;
-        let lexicon = Lexicon::load(lexicon)?;
-        Ok(Self::from_parts(chars, lexicon, DecoderConfig::default()))
+        Self::load_with_index(
+            base_table,
+            char_freq,
+            lexicon,
+            None,
+            None,
+            DecoderConfig::default(),
+        )
     }
 
     pub fn load_with_config(
@@ -113,12 +142,47 @@ impl Decoder {
         lexicon: &Path,
         config: DecoderConfig,
     ) -> Result<Self, TableError> {
+        Self::load_with_index(base_table, char_freq, lexicon, None, None, config)
+    }
+
+    /// 正式加载入口：前缀树和用户记忆都是可选文件；词表/字表仍是 TSV。
+    pub fn load_with_index(
+        base_table: &Path,
+        char_freq: &Path,
+        lexicon: &Path,
+        tree_path: Option<&Path>,
+        user_path: Option<&Path>,
+        config: DecoderConfig,
+    ) -> Result<Self, TableError> {
         let chars = CharTable::load(base_table, char_freq)?;
-        let lexicon = Lexicon::load(lexicon)?;
-        Ok(Self::from_parts(chars, lexicon, config))
+        let lexicon = match tree_path {
+            Some(path) => Lexicon::load_with_tree(lexicon, path)?,
+            None => Lexicon::load(lexicon)?,
+        };
+        let user = match user_path {
+            Some(path) => UserMemory::load(path)?,
+            None => UserMemory::default(),
+        };
+        Ok(Self::from_parts_with_user(
+            chars,
+            lexicon,
+            config,
+            user,
+            user_path.map(Path::to_path_buf),
+        ))
     }
 
     pub fn from_parts(chars: CharTable, lexicon: Lexicon, config: DecoderConfig) -> Self {
+        Self::from_parts_with_user(chars, lexicon, config, UserMemory::default(), None)
+    }
+
+    fn from_parts_with_user(
+        chars: CharTable,
+        lexicon: Lexicon,
+        config: DecoderConfig,
+        user: UserMemory,
+        user_path: Option<PathBuf>,
+    ) -> Self {
         let char_log_total = chars.total_freq().ln();
         let word_log_total = lexicon.total_weight().ln();
         Self {
@@ -127,7 +191,13 @@ impl Decoder {
             config,
             char_log_total,
             word_log_total,
+            user: RefCell::new(user),
+            user_path,
         }
+    }
+
+    pub fn user_memory(&self) -> std::cell::Ref<'_, UserMemory> {
+        self.user.borrow()
     }
 
     pub fn query(&self, input: &str) -> Vec<Candidate> {
@@ -190,6 +260,8 @@ impl Decoder {
                     hint,
                     consumed: s.len(),
                     predicted: Some(prediction.key),
+                    segments: prediction.path.segments.clone(),
+                    base: Some(prediction.path.base.clone()),
                 };
                 push_unique(&mut out, &mut seen, candidate);
             }
@@ -302,14 +374,28 @@ impl Decoder {
             }
             prefix.push(bytes[offset] as char);
 
-            for base in self.lexicon.bases_with_prefix(&prefix) {
+            let mut bases: Vec<String> = self
+                .lexicon
+                .bases_with_prefix(&prefix)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            {
+                let user = self.user.borrow();
+                for word in user.words() {
+                    if word.base.starts_with(&prefix) && word.base.len() == 2 * m {
+                        bases.push(word.base.clone());
+                    }
+                }
+            }
+            bases.sort();
+            bases.dedup();
+            for base in bases {
                 if base.len() != 2 * m {
                     continue;
                 }
-                let words = self.lexicon.words_for_base(base);
-                let take = words.len().min(self.config.max_words_per_base);
-                for word in &words[..take] {
-                    if word.text.chars().count() != m {
+                for (word_text, _weight, _is_user_word) in self.word_choices_for_base(&base) {
+                    if word_text.chars().count() != m {
                         continue;
                     }
                     let mut valid = true;
@@ -317,7 +403,7 @@ impl Decoder {
                         if p == 0 {
                             continue;
                         }
-                        let Some(ch) = word.text.chars().nth(i) else {
+                        let Some(ch) = word_text.chars().nth(i) else {
                             valid = false;
                             break;
                         };
@@ -423,6 +509,8 @@ impl Decoder {
                     .or_else(|| self.hint_for_path_at(path, caret)),
                 consumed,
                 predicted: predicted.map(str::to_string),
+                segments: path.segments.clone(),
+                base: Some(path.base.clone()),
             })
             .collect()
     }
@@ -467,6 +555,29 @@ impl Decoder {
             }
     }
 
+    fn user_boost(&self, text: &str) -> f64 {
+        self.user.borrow().boost(text) * self.config.user_boost
+    }
+
+    fn dynamic_char_score(&self, info: &CharInfo) -> f64 {
+        self.char_score(info) + self.user_boost(&info.ch.to_string())
+    }
+
+    fn word_choices_for_base(&self, base: &str) -> Vec<(String, f64, bool)> {
+        let mut choices = Vec::new();
+        let words = self.lexicon.words_for_base(base);
+        let take = words.len().min(self.config.max_words_per_base);
+        for word in &words[..take] {
+            choices.push((word.text.clone(), word.weight, false));
+        }
+        let user = self.user.borrow();
+        let take = user.words().len().min(self.config.max_words_per_base);
+        for word in user.words_for_base(base).into_iter().take(take) {
+            choices.push((word.text.clone(), word.weight, true));
+        }
+        choices
+    }
+
     fn tokens_at(&self, s: &str, pos: usize) -> Vec<TokenOption> {
         let bytes = s.as_bytes();
         let l = bytes.len();
@@ -491,12 +602,14 @@ impl Decoder {
                         end,
                         text: info.ch.to_string(),
                         char_len: 1,
-                        score: self.char_score(info) + self.marker_prior(p, true),
+                        score: self.dynamic_char_score(info) + self.marker_prior(p, true),
                         spans: vec![HintSpan {
                             pinyin_end: pos + 2,
                             char_end: end,
                             ch: info.ch,
                         }],
+                        base: base.to_string(),
+                        segments: vec![info.ch.to_string()],
                     });
                 }
             }
@@ -541,16 +654,14 @@ impl Decoder {
                 offset = marker_start + p as usize;
             }
 
-            let words = self.lexicon.words_for_base(&base);
-            let take = words.len().min(self.config.max_words_per_base);
-            for word in &words[..take] {
-                if word.text.chars().count() != m {
+            for (word_text, weight, is_user_word) in self.word_choices_for_base(&base) {
+                if word_text.chars().count() != m {
                     continue;
                 }
                 let mut valid = true;
                 let mut spans = Vec::with_capacity(m);
                 for (i, &p) in marker_lens.iter().enumerate() {
-                    let Some(ch) = word.text.chars().nth(i) else {
+                    let Some(ch) = word_text.chars().nth(i) else {
                         valid = false;
                         break;
                     };
@@ -577,16 +688,21 @@ impl Decoder {
                 if !valid {
                     continue;
                 }
-                let mut score = self.word_score(word.weight);
+                let mut score = self.word_score(weight) + self.user_boost(&word_text);
+                if is_user_word {
+                    score += self.config.user_word_boost;
+                }
                 for (i, &p) in marker_lens.iter().enumerate() {
                     score += self.marker_prior(p, i + 1 == m);
                 }
                 out.push(TokenOption {
                     end: pos + span,
-                    text: word.text.clone(),
+                    text: word_text.clone(),
                     char_len: m,
                     score,
                     spans,
+                    base: base.clone(),
+                    segments: vec![word_text],
                 });
             }
             return;
@@ -640,6 +756,8 @@ impl Decoder {
             score: 0.0,
             text: String::new(),
             spans: Vec::new(),
+            base: String::new(),
+            segments: Vec::new(),
         });
 
         for pos in 0..l {
@@ -685,10 +803,22 @@ impl Decoder {
                         text.push_str(&tok.text);
                         let mut spans = path.spans.clone();
                         spans.extend_from_slice(&tok.spans);
+                        let mut base = String::with_capacity(path.base.len() + tok.base.len());
+                        base.push_str(&path.base);
+                        base.push_str(&tok.base);
+                        let mut segments = path.segments.clone();
+                        segments.extend(tok.segments.iter().cloned());
+                        let boundary_penalty = if path.segments.is_empty() {
+                            0.0
+                        } else {
+                            self.config.scoring.segmentation_penalty
+                        };
                         dest.push(PartialPath {
-                            score: path.score + tok.score,
+                            score: path.score + tok.score + boundary_penalty,
                             text,
                             spans,
+                            base,
+                            segments,
                         });
                     }
                 }
@@ -703,6 +833,13 @@ impl Decoder {
         for c in 1..=max_chars {
             all.extend(dp[l][c].iter().cloned());
         }
+        // 用户反复选择的完整组合（例如某个高频 2+2）在候选层额外加权，
+        // 必须在最终排序之前应用。
+        for path in &mut all {
+            if path.segments.len() > 1 {
+                path.score += self.user_boost(&path.text);
+            }
+        }
         all.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)
@@ -711,6 +848,7 @@ impl Decoder {
 
         let mut seen: HashSet<String> = HashSet::new();
         let mut out: Vec<CandidatePath> = Vec::new();
+        let mut multiword_count = 0usize;
         for path in all {
             if !seen.insert(path.text.clone()) {
                 continue;
@@ -718,10 +856,18 @@ impl Decoder {
             if path.spans.is_empty() {
                 continue;
             }
+            if path.segments.len() > 1 {
+                if multiword_count >= self.config.max_multiword_candidates {
+                    continue;
+                }
+                multiword_count += 1;
+            }
             out.push(CandidatePath {
                 text: path.text,
                 score: path.score,
                 spans: path.spans,
+                base: path.base,
+                segments: path.segments,
             });
             if out.len() >= self.config.max_candidates {
                 break;
@@ -739,6 +885,50 @@ impl Backend for Decoder {
     fn candidates_at(&self, input: &str, caret: usize) -> Vec<Candidate> {
         self.query_at(input, caret)
     }
+
+    fn learn_commit(&self, record: &LearningRecord) {
+        let mut user = self.user.borrow_mut();
+        for step in &record.selections {
+            user.bump(&step.text);
+        }
+        // 多步组合再记录一次完整文本，让“常被一起选”的 2+2 组合有独立权重；
+        // 单步选择已经记录了候选文本，不重复加一。
+        if record.selections.len() > 1 {
+            user.bump(&record.text);
+        }
+
+        // 多步组出来的词没有直接命中基础词表时，保存为用户自组词；
+        // 它使用各步实际消费的基础码（去掉形码）拼接。
+        if record.selections.len() > 1 {
+            let mut base = String::new();
+            let mut all_have_base = true;
+            for step in &record.selections {
+                match &step.base {
+                    Some(part) => base.push_str(part),
+                    None => {
+                        all_have_base = false;
+                        break;
+                    }
+                }
+            }
+            if all_have_base
+                && !base.is_empty()
+                && !self
+                    .lexicon
+                    .words_for_base(&base)
+                    .iter()
+                    .any(|word| word.text == record.text)
+            {
+                user.add_word(&record.text, &base);
+            }
+        }
+
+        if let Some(path) = &self.user_path {
+            if let Err(e) = user.save(path) {
+                eprintln!("保存用户记忆失败: {e}");
+            }
+        }
+    }
 }
 
 fn push_unique(out: &mut Vec<Candidate>, seen: &mut HashSet<String>, candidate: Candidate) {
@@ -750,6 +940,7 @@ fn push_unique(out: &mut Vec<Candidate>, seen: &mut HashSet<String>, candidate: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::LearningSelection;
 
     const BASE: &str = "# 字\t音码\t形码\t分级\n\
 比\tbi\tbb\t1\n\
@@ -921,6 +1112,94 @@ mod tests {
             texts(&c).contains(&"比如比如"),
             "candidates: {:?}",
             texts(&c)
+        );
+    }
+
+    #[test]
+    fn multiword_cap_segments_and_user_word_overlay() {
+        let c = decoder().candidates("birubiru");
+        let combo = find(&c, "比如比如");
+        assert_eq!(combo.segments, vec!["比如".to_string(), "比如".to_string()]);
+        assert_eq!(combo.base.as_deref(), Some("birubiru"));
+
+        let chars = CharTable::from_tsv(BASE, FREQ).unwrap();
+        let lexicon = Lexicon::parse(WORDS).unwrap();
+        let mut config = DecoderConfig::default();
+        config.max_multiword_candidates = 1;
+        let limited = Decoder::from_parts(chars, lexicon, config);
+        let c = limited.candidates("lmmmlmmm");
+        assert_eq!(
+            c.iter()
+                .filter(|candidate| candidate.segments.len() > 1)
+                .count(),
+            1,
+            "candidates: {:?}",
+            texts(&c)
+        );
+
+        let d = decoder();
+        let record = LearningRecord {
+            input: "lmlm".to_string(),
+            text: "连脸".to_string(),
+            selections: vec![
+                LearningSelection {
+                    text: "连".to_string(),
+                    segments: vec!["连".to_string()],
+                    consumed: 2,
+                    predicted: None,
+                    base: Some("lm".to_string()),
+                },
+                LearningSelection {
+                    text: "脸".to_string(),
+                    segments: vec!["脸".to_string()],
+                    consumed: 2,
+                    predicted: None,
+                    base: Some("lm".to_string()),
+                },
+            ],
+        };
+        d.learn_commit(&record);
+        assert!(d.user_memory().has_word("连脸", "lmlm"));
+        let c = d.candidates("lmlm");
+        assert!(
+            c.iter().any(|c| c.text == "连脸"),
+            "candidates: {:?}",
+            texts(&c)
+        );
+    }
+
+    #[test]
+    fn user_memory_boosts_combination_ranking() {
+        let d = decoder();
+        let before = d.candidates("lmmmlmmm");
+        let old_rank = before
+            .iter()
+            .position(|c| c.text == "脸面脸面")
+            .expect("candidate 脸面脸面");
+        let record = LearningRecord {
+            input: "lmmmlmmm".to_string(),
+            text: "脸面脸面".to_string(),
+            selections: vec![LearningSelection {
+                text: "脸面脸面".to_string(),
+                segments: vec!["脸面".to_string(), "脸面".to_string()],
+                consumed: 8,
+                predicted: None,
+                base: Some("lmmmlmmm".to_string()),
+            }],
+        };
+        for _ in 0..10 {
+            d.learn_commit(&record);
+        }
+        let after = d.candidates("lmmmlmmm");
+        let new_rank = after
+            .iter()
+            .position(|c| c.text == "脸面脸面")
+            .expect("candidate 脸面脸面 after learning");
+        assert!(
+            new_rank < old_rank,
+            "用户记忆应提升常用组合排名: {old_rank} -> {new_rank}, before={:?}, after={:?}",
+            texts(&before),
+            texts(&after)
         );
     }
 

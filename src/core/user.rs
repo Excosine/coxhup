@@ -1,0 +1,203 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::core::TableError;
+
+/// 一次选择（或上屏后记录）的完整信息。第一版只用于用户记忆/组词，
+/// 后续可以继续补充候选排名、翻页、跳过等负反馈字段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LearningSelection {
+    pub text: String,
+    pub segments: Vec<String>,
+    pub consumed: usize,
+    pub predicted: Option<String>,
+    /// 该候选消费部分的基础双拼码（去掉形码）。
+    pub base: Option<String>,
+}
+
+/// 一次完整上屏的记录，是用户记忆的原始输入。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LearningRecord {
+    pub input: String,
+    pub text: String,
+    pub selections: Vec<LearningSelection>,
+}
+
+/// 用户自组词条目：保存实际使用的基础双拼码和用户权重。
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserWord {
+    pub text: String,
+    pub base: String,
+    pub weight: f64,
+}
+
+/// 用户记忆：候选/词的选择计数 + 用户自组词。
+///
+/// 基础静态词表不改；这里只保存用户自己的增量。
+#[derive(Debug, Clone, Default)]
+pub struct UserMemory {
+    counts: HashMap<String, f64>,
+    words: Vec<UserWord>,
+}
+
+impl UserMemory {
+    /// 第一版用户词初始权重。与静态词表共用归一化，但用户词应当有足够的
+    /// 初始竞争力；后续可通过 `record` 继续提升。
+    pub const DEFAULT_WORD_WEIGHT: f64 = 1_000_000.0;
+
+    pub fn count(&self, text: &str) -> f64 {
+        self.counts.get(text).copied().unwrap_or(0.0)
+    }
+
+    /// 选择得分的对数增强：没有记录时为 0，越常选越大。
+    pub fn boost(&self, text: &str) -> f64 {
+        (1.0 + self.count(text)).ln()
+    }
+
+    pub fn bump(&mut self, text: &str) {
+        *self.counts.entry(text.to_string()).or_insert(0.0) += 1.0;
+    }
+
+    pub fn words(&self) -> &[UserWord] {
+        &self.words
+    }
+
+    pub fn words_for_base(&self, base: &str) -> Vec<&UserWord> {
+        self.words.iter().filter(|word| word.base == base).collect()
+    }
+
+    pub fn has_word(&self, text: &str, base: &str) -> bool {
+        self.words
+            .iter()
+            .any(|word| word.text == text && word.base == base)
+    }
+
+    /// 添加用户词；同一文本和基础码已存在时提升权重。
+    pub fn add_word(&mut self, text: &str, base: &str) {
+        if text.is_empty() || base.is_empty() {
+            return;
+        }
+        if let Some(word) = self
+            .words
+            .iter_mut()
+            .find(|word| word.text == text && word.base == base)
+        {
+            word.weight += 1.0;
+            return;
+        }
+        self.words.push(UserWord {
+            text: text.to_string(),
+            base: base.to_string(),
+            weight: Self::DEFAULT_WORD_WEIGHT,
+        });
+    }
+
+    /// 读取用户记忆文件；文件不存在时返回空记忆。
+    pub fn load(path: &Path) -> Result<Self, TableError> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(TableError::Io(format!("{}: {e}", path.display()))),
+        };
+        Self::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> Result<Self, TableError> {
+        let mut memory = Self::default();
+        for (idx, raw) in text.split('\n').enumerate() {
+            let line_no = idx + 1;
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            match cols.first().copied() {
+                Some("C") if cols.len() == 3 => {
+                    let count: f64 = cols[1].parse().map_err(|_| TableError::Parse {
+                        line: line_no,
+                        message: format!("用户记忆计数不是数字: {:?}", cols[1]),
+                    })?;
+                    if count.is_finite() && count >= 0.0 {
+                        memory.counts.insert(cols[2].to_string(), count);
+                    }
+                }
+                Some("W") if cols.len() == 4 => {
+                    let weight: f64 = cols[1].parse().map_err(|_| TableError::Parse {
+                        line: line_no,
+                        message: format!("用户词权重不是数字: {:?}", cols[1]),
+                    })?;
+                    if weight.is_finite() && weight > 0.0 {
+                        memory.words.push(UserWord {
+                            text: cols[3].to_string(),
+                            base: cols[2].to_string(),
+                            weight,
+                        });
+                    }
+                }
+                Some("V") if cols.len() == 2 => {}
+                _ => {
+                    return Err(TableError::Parse {
+                        line: line_no,
+                        message: format!("无法识别的用户记忆行: {line:?}"),
+                    })
+                }
+            }
+        }
+        Ok(memory)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), TableError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| TableError::Io(format!("{}: {e}", parent.display())))?;
+            }
+        }
+        let mut out = String::from("# coxhup user memory v1\nV\t1\n");
+        let mut counts: Vec<(&String, &f64)> = self.counts.iter().collect();
+        counts.sort_by(|a, b| a.0.cmp(b.0));
+        for (text, count) in counts {
+            out.push_str(&format!("C\t{count}\t{text}\n"));
+        }
+        let mut words: Vec<&UserWord> = self.words.iter().collect();
+        words.sort_by(|a, b| a.text.cmp(&b.text).then_with(|| a.base.cmp(&b.base)));
+        for word in words {
+            out.push_str(&format!(
+                "W\t{}\t{}\t{}\n",
+                word.weight, word.base, word.text
+            ));
+        }
+        std::fs::write(path, out)
+            .map_err(|e| TableError::Io(format!("{}: {e}", path.display())))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_user_words_round_trip() {
+        let mut memory = UserMemory::default();
+        memory.bump("比如");
+        memory.bump("比如");
+        memory.add_word("神里", "ufli");
+        assert_eq!(memory.count("比如"), 2.0);
+        assert!(memory.boost("比如") > 0.0);
+        assert_eq!(memory.words_for_base("ufli").len(), 1);
+
+        let text = "# coxhup user memory v1\nV\t1\nC\t2\t比如\nW\t1000000\tufli\t神里\n";
+        let parsed = UserMemory::parse(text).unwrap();
+        assert_eq!(parsed.count("比如"), 2.0);
+        assert!(parsed.has_word("神里", "ufli"));
+
+        let path =
+            std::env::temp_dir().join(format!("coxhup-user-memory-{}.tsv", std::process::id()));
+        memory.save(&path).unwrap();
+        let loaded = UserMemory::load(&path).unwrap();
+        assert_eq!(loaded.count("比如"), 2.0);
+        assert!(loaded.has_word("神里", "ufli"));
+        let _ = std::fs::remove_file(path);
+    }
+}
