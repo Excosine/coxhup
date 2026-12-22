@@ -23,8 +23,9 @@ patch:
       corner_radius: 10
       round_corner: 8
       hilite_spacing: 8
-      hilite_padding: 6
+      hilite_padding: 4
       hilite_padding_x: 6
+      hilite_padding_y: 4
       shadow_radius: 8
       shadow_offset_x: 0
       shadow_offset_y: 3
