@@ -1,4 +1,3 @@
-use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
 use coxhup::{ui, Decoder};
@@ -21,9 +20,8 @@ const USAGE: &str = "用法: coxhup [选项]\n\
   -h, --help          显示本帮助\n\
 第二版核心（后端）: 1-8 字词/短语候选；每字基础 2 键，每个字都可带 0-2 键形码；最多 32 键；支持完整/前缀候选、半音码预测和半音节单字预测。\n\
 前缀树发布构建: cargo run --release --bin build_tree\n\
-交互模式（Windows 控制台）: 逐键输入，实时显示候选与辅助码。\n\
-  空格/回车=首选，1-9=选择，0=第 10 个，[ ]=翻页，←/→=光标，退格=删键，Esc=清空，Ctrl+C=退出。\n\
-批处理模式（标准输入非终端）: 每行输入原样发给后端，逐行输出候选；读到 EOF 结束。";
+本程序是后端/测试 CLI；产品输入法前端由 Rime/Weasel 提供。\n\
+批处理模式: 每行输入原样发给后端，逐行输出候选；读到 EOF 结束。";
 
 #[cfg(windows)]
 fn init_console() {
@@ -166,23 +164,5 @@ fn main() {
         }
     };
 
-    if io::stdin().is_terminal() {
-        run_interactive(&decoder);
-    } else {
-        ui::batch::run(&decoder, opts.limit);
-    }
-}
-
-#[cfg(windows)]
-fn run_interactive(decoder: &Decoder) {
-    if let Err(e) = ui::console::run(decoder) {
-        eprintln!("交互模式失败: {e}");
-        std::process::exit(1);
-    }
-}
-
-#[cfg(not(windows))]
-fn run_interactive(_decoder: &Decoder) {
-    eprintln!("当前平台暂不支持交互模式；请通过标准输入管道进入批处理模式。");
-    std::process::exit(1);
+    ui::batch::run(&decoder, opts.limit);
 }

@@ -179,10 +179,40 @@ Rust 侧会：
 - 达到阈值后晋升半永久库；
 - 如果配置了用户记忆路径，立即保存。
 
-因此上屏学习已经接上，但还需要真实 Weasel 加载插件后才能验证实际事件。
+Lua 路线已经通过 `select_notifier` + `commit_notifier` 和 commit history
+完成同样的上屏学习，并且已经在真实 Rime/Weasel 0.18.0 环境验证；C++ 路线的
+等价逻辑保留给未来直接接入。
+
+## 真实 Rime 回归测试
+
+`rime-coxhup/tools/rime_regression.cc` 通过动态加载 `rime.dll` 调用 Rime C API，
+验证真实 Rime/Lua/Rust 链路。运行：
+
+```powershell
+.\scripts\run-rime-regression.ps1
+```
+
+脚本会：
+
+- 用 MSVC 构建回归程序；
+- 在 `target/rime-regression-user` 建立临时用户目录，避免污染 `coxhup-rime`；
+- 使用当前 Weasel `rime.dll` 和用户目录中的 Lua 桥；
+- 验证候选、提示、前缀选择、半音节预测和临时用户词落盘。
+
+当前测试覆盖：
+
+```text
+ni        -> 你，comment 为 (r)
+qrli      -> 权利
+ksge      -> 空格，comment 为 (m)
+uzvuddtu  -> 守株待兔
+qrml      -> 权利，预测候选 comment 为 (i)
+nihc      -> 选择“你”+“好”上屏“你好”
+nihc      -> 选择“你”+“号”上屏“你号”，并写入临时用户词
+```
 
 ## 尚未接入
 
-- 还没有在 Windows Weasel 中动态加载或静态编入验证；
-- 还没有替换占位 schema 的 `table_translator`；
-- Rime 兼容的旧 `coxhup.dict.yaml` 仍保留用于部署占位方案。
+- C++ translator 还没有在 Windows Weasel 中动态加载或静态编入验证；当前产品路径是 Lua 路线；
+- 语言模型尚未接入，句子软剪枝仍是后备规则；
+- 当前 `coxhup-rime` schema 仍包含开发机绝对路径。

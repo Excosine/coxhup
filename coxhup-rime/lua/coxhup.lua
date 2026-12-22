@@ -151,6 +151,12 @@ local function init(env)
     return
   end
   local user_memory = config:get_string("coxhup/user_memory")
+  -- Test/CI override; production normally uses the schema path.
+  local env_user_memory =
+      os and os.getenv and os.getenv("COXHUP_USER_MEMORY")
+  if env_user_memory and #env_user_memory > 0 then
+    user_memory = env_user_memory
+  end
   local key = table.concat({
     bridge_path, data_dir, rust_dll, user_memory or "",
   }, "\0")

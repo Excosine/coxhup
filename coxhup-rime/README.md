@@ -58,6 +58,17 @@ D:/code/coxhup/coxhup-rime/user_memory.tsv
 WeaselDeployer.exe /deploy
 ```
 
+## 真实 Rime 回归
+
+仓库根目录执行：
+
+```powershell
+.\scripts\run-rime-regression.ps1
+```
+
+它会构建 `rime_regression.exe`，并使用一个临时用户目录调用真实的 Weasel
+`rime.dll`，覆盖候选、提示、前缀选择和用户词落盘。
+
 ## 开发用户目录
 
 Weasel 可通过注册表指向本目录：

@@ -1,6 +1,7 @@
+//! Test harness only. The product frontend is Rime/Weasel; this module must
+//! not grow editor/paging/caret features that belong to Rime.
+
 pub mod batch;
-#[cfg(windows)]
-pub mod console;
 
 use crate::core::{Backend, Candidate, LearningRecord, LearningSelection};
 
