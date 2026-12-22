@@ -28,6 +28,8 @@ Rust coxhup 核心
 ```c
 CoxhupSession* coxhup_open(const char* data_dir, const char* user_memory_path);
 char* coxhup_query(CoxhupSession* session, const char* input, size_t caret);
+void coxhup_learn_commit(CoxhupSession* session, const char* input,
+                         const char* text, const char* selections_tsv);
 void coxhup_free_string(char* value);
 void coxhup_close(CoxhupSession* session);
 ```
@@ -35,7 +37,7 @@ void coxhup_close(CoxhupSession* session);
 `coxhup_query` 返回 UTF-8 TSV：
 
 ```text
-text <TAB> hint <TAB> consumed <TAB> predicted <LF>
+text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base <LF>
 ```
 
 `data_dir` 固定使用 `base_table.tsv`、`char_freq.tsv`、`word_lexicon.tsv`，可选 `prefix_tree.bin`；`user_memory_path` 为空时使用 `data_dir/user_memory.tsv`。
@@ -46,13 +48,16 @@ text <TAB> hint <TAB> consumed <TAB> predicted <LF>
 - 组件名：`coxhup_translator`；
 - schema 使用 `coxhup_translator@coxhup`，配置段为 `coxhup`；
 - 配置字段：`data_dir`、`user_memory`，也可用 `COXHUP_DATA_DIR`、`COXHUP_USER_MEMORY` 覆盖；
-- 每条 TSV 记录构造 `SimpleCandidate`：
+- 每条 TSV 记录构造 `CoxhupCandidate`（`SimpleCandidate` 子类）：
   - text = candidate.text；
   - end = segment.start + consumed；
   - comment = `(hint)`；
   - type = `coxhup`；
+  - 子类保留 segments、base、predicted、consumed、rank，供上屏学习；
 - 光标位置由 Rime context 的 `caret_pos()` 转成当前 segment 内位置；
-- `consumed` 用于 Rime 的前缀/分段选择。
+- `consumed` 用于 Rime 的前缀/分段选择；
+- 连接 context 的 `commit_notifier`，收集已选中的 coxhup candidate，调用
+  `coxhup_learn_commit` 回写两级用户库。
 
 ## 测试
 
@@ -62,7 +67,7 @@ text <TAB> hint <TAB> consumed <TAB> predicted <LF>
 
 ## 已知限制
 
-- 当前未实现 `learn_commit` 的 Rime 桥接，上屏不会写回两级用户库；
+- 上屏回写已通过 C++ commit notifier 接到 `coxhup_learn_commit`，但尚未在真实 Weasel 中验证；
 - Windows 上 upstream librime 的 DLL 外部插件加载仍有 TODO，需要自定义 Weasel 构建或后续静态接入；
 - 还没有在真实 Weasel 中加载该插件；
 - 占位 `coxhup-rime/coxhup.schema.yaml` 保留 `table_translator`，插件 schema 只作为模板。

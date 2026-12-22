@@ -1,7 +1,7 @@
 //! Minimal C ABI for the future Rime translator/filter bridge.
 //!
-//! The bridge intentionally exposes only decoded candidate records as UTF-8 TSV:
-//! `text\thint\tconsumed\tpredicted\n`.
+//! The bridge exposes decoded candidate records as UTF-8 TSV:
+//! `text\thint\tconsumed\tpredicted\tsegments\tbase\n`.
 //! All lifecycle and candidate semantics stay in the Rust core.
 
 use std::ffi::{CStr, CString};
@@ -9,7 +9,7 @@ use std::os::raw::c_char;
 use std::path::PathBuf;
 use std::ptr;
 
-use crate::core::{Decoder, DecoderConfig};
+use crate::core::{Backend, Decoder, DecoderConfig, LearningRecord, LearningSelection};
 
 #[repr(C)]
 pub struct CoxhupSession {
@@ -108,12 +108,101 @@ pub extern "C" fn coxhup_query(
         if let Some(predicted) = candidate.predicted.as_deref() {
             out.push_str(predicted);
         }
+        out.push('\t');
+        out.push_str(&candidate.segments.join("|"));
+        out.push('\t');
+        if let Some(base) = candidate.base.as_deref() {
+            out.push_str(base);
+        }
         out.push('\n');
     }
     match CString::new(out) {
         Ok(value) => value.into_raw(),
         Err(_) => ptr::null_mut(),
     }
+}
+
+/// Record committed selections.
+///
+/// `selections_tsv` contains one selection per line with six fields:
+/// `text\tsegments\tconsumed\tpredicted\trank\tbase`.
+/// `segments` is joined with `|`; empty predicted/rank/base fields are treated
+/// as absent.
+#[no_mangle]
+pub extern "C" fn coxhup_learn_commit(
+    session: *mut CoxhupSession,
+    input: *const c_char,
+    text: *const c_char,
+    selections_tsv: *const c_char,
+) {
+    if session.is_null() || input.is_null() || text.is_null() || selections_tsv.is_null() {
+        return;
+    }
+    let Ok(input) = (unsafe { CStr::from_ptr(input) }).to_str() else {
+        return;
+    };
+    let Ok(text) = (unsafe { CStr::from_ptr(text) }).to_str() else {
+        return;
+    };
+    let Ok(selections_tsv) = (unsafe { CStr::from_ptr(selections_tsv) }).to_str() else {
+        return;
+    };
+    let mut selections = Vec::new();
+    for line in selections_tsv.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let Ok(consumed) = fields[2].parse::<usize>() else {
+            continue;
+        };
+        if fields[0].is_empty() {
+            continue;
+        }
+        let segments: Vec<String> = fields[1]
+            .split('|')
+            .filter(|segment| !segment.is_empty())
+            .map(str::to_string)
+            .collect();
+        let segments = if segments.is_empty() {
+            vec![fields[0].to_string()]
+        } else {
+            segments
+        };
+        let predicted = if fields[3].is_empty() {
+            None
+        } else {
+            Some(fields[3].to_string())
+        };
+        let rank = if fields[4].is_empty() {
+            None
+        } else {
+            fields[4].parse::<usize>().ok()
+        };
+        let base = if fields[5].is_empty() {
+            None
+        } else {
+            Some(fields[5].to_string())
+        };
+        selections.push(LearningSelection {
+            text: fields[0].to_string(),
+            segments,
+            consumed,
+            predicted,
+            rank,
+            base,
+        });
+    }
+    if selections.is_empty() {
+        return;
+    }
+    let record = LearningRecord {
+        input: input.to_string(),
+        text: text.to_string(),
+        selections,
+    };
+    let session = unsafe { &*session };
+    session.decoder.learn_commit(&record);
 }
 
 #[no_mangle]
@@ -156,7 +245,26 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(text.contains("比\t"), "ffi output: {text:?}");
+        assert_eq!(
+            text.lines().next().unwrap().split('\t').count(),
+            6,
+            "candidate record fields"
+        );
         coxhup_free_string(result);
+
+        let input = CString::new("uf li").unwrap();
+        let committed = CString::new("神里").unwrap();
+        let selections = CString::new("神\t神\t1\t\t0\tuf\n里\t里\t1\t\t0\tli\n").unwrap();
+        coxhup_learn_commit(
+            session,
+            input.as_ptr(),
+            committed.as_ptr(),
+            selections.as_ptr(),
+        );
+        let saved = fs::read_to_string(dir.join("user_memory.tsv")).unwrap();
+        assert!(saved.contains("神里"), "learned user memory: {saved:?}");
+        assert!(saved.contains("P\t"), "new user word should be provisional");
+
         coxhup_close(session);
         let _ = fs::remove_dir_all(&dir);
     }

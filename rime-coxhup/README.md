@@ -103,14 +103,46 @@ COXHUP_USER_MEMORY
 - Rust `candidate.text` -> Rime candidate text；
 - Rust `candidate.consumed` -> `Candidate.end`（用于前缀/partial selection）；
 - Rust `candidate.hint` -> Rime candidate comment，当前包装为 `(hint)`；
+- Rust `candidate.segments` 和 `candidate.base` 保存在 C++ candidate 子类中，供上屏学习；
 - 光标位置从 Rime context 的 `caret_pos()` 转成当前 segment 内的位置；
 - 预测候选的 `consumed == input.len()`，因此会按整段提交。
 
+C ABI 的查询记录格式为：
+
+```text
+text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base
+```
+
+## 上屏学习
+
+C++ translator 在 context 的 commit notifier 中读取所有选中候选，拼出
+`LearningRecord`，调用新的 C ABI：
+
+```c
+void coxhup_learn_commit(CoxhupSession* session,
+                         const char* input,
+                         const char* text,
+                         const char* selections_tsv);
+```
+
+`selections_tsv` 每行六个字段：
+
+```text
+text <TAB> segments <TAB> consumed <TAB> predicted <TAB> rank <TAB> base
+```
+
+Rust 侧会：
+
+- 按候选排名累加选择权重；
+- 多步组合累积完整文本；
+- 新用户词进入临时库；
+- 达到阈值后晋升半永久库；
+- 如果配置了用户记忆路径，立即保存。
+
+因此上屏学习已经接上，但还需要真实 Weasel 加载插件后才能验证实际事件。
+
 ## 尚未接入
 
-当前只实现查询：
-
-- 还没有把 Rime 的上屏事件回写到 Rust 二级用户库；
-- 还没有实现 `learn_commit` 的 C ABI；
 - 还没有在 Windows Weasel 中动态加载或静态编入验证；
-- 还没有替换占位 schema 的 `table_translator`。
+- 还没有替换占位 schema 的 `table_translator`；
+- Rime 兼容的旧 `coxhup.dict.yaml` 仍保留用于部署占位方案。

@@ -22,12 +22,25 @@ void coxhup_close(CoxhupSession* session);
 /*
  * Query candidates.  Returns a newly allocated UTF-8 TSV string with records:
  *
- *   text <TAB> hint <TAB> consumed <TAB> predicted <LF>
+ *   text <TAB> hint <TAB> consumed <TAB> predicted <TAB> segments <TAB> base <LF>
  *
  * caret is a byte offset into input.  Returns NULL on invalid arguments.
  * Free the result with coxhup_free_string().
  */
 char* coxhup_query(CoxhupSession* session, const char* input, size_t caret);
+
+/*
+ * Record committed selections.  selections_tsv contains one selection per line:
+ *
+ *   text <TAB> segments <TAB> consumed <TAB> predicted <TAB> rank <TAB> base
+ *
+ * segments are joined with '|'.  Empty predicted/rank/base fields are optional.
+ */
+void coxhup_learn_commit(CoxhupSession* session,
+                         const char* input,
+                         const char* text,
+                         const char* selections_tsv);
+
 void coxhup_free_string(char* value);
 
 #ifdef __cplusplus
