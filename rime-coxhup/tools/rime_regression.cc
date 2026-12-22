@@ -287,6 +287,9 @@ int main(int argc, char** argv) {
   if (!FileContains(user_memory_path, "C\t0.8\t你")) {
     ++failures;
   }
+  if (!PrefixSelect(&probe, "anna", "安", "娜", "安娜")) {
+    ++failures;
+  }
   if (!PrefixSelect(&probe, "nihc", "你", "好", "你好")) {
     ++failures;
   }

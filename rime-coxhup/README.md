@@ -144,9 +144,9 @@ data/lm.gram
 
 - `coxhup_open` 自动加载 `data_dir/lm.gram`；
 - 多词候选对相邻词做 collocation 打分；
-- 有 LM 时按 `sentence_lm_threshold` 决定句子软剪枝；
-- 没有 LM 时退回原先的固定软剪枝；
-- 模型缺失或不适合时，不影响核心候选。
+- 有 LM 时按 `sentence_lm_threshold` 判断多词候选质量；旧的用户计数句子判定已移除；
+- 没有 LM 时输出警告，并默认隐藏多词候选，完整单字/单词和部分选择候选仍可用；
+- 预测候选只保留单词补全，不展示多词预测。
 
 模型下载：
 
@@ -164,6 +164,24 @@ data/lm.gram
 
 ```text
 target\coxhup-rime-package\coxhup-rime
+target\coxhup-rime-package\coxhup-rime.zip
 ```
 
-包含相对路径 schema、Lua 适配层、两个 DLL、数据和可选 `lm.gram`。
+包含相对路径 schema、Fluent `weasel.custom.yaml`、Lua 适配层、两个 DLL、数据、
+可选 `lm.gram` 和 `Install-RimePackage.ps1`。
+
+### Weasel Fluent 界面
+
+`coxhup-rime/weasel.custom.yaml` 已纳入版本控制：
+
+- 横向候选栏；
+- `inline_preedit: true`：输入显示在目标程序文本框；
+- 候选窗口只显示候选和注释；
+- 圆角、轻阴影、Fluent 浅色配色。
+
+### 部分选择与学习
+
+- 当前输入的首字/首词 token 作为部分选择候选，排在完整候选和预测候选之后；
+- 选择后按 `consumed` 消费对应键数，剩余输入继续；
+- 预测候选被选中时，用户计数权重降低为 `0.5`；
+- 用户计数降到 0 时清理，不写入用户记忆文件。

@@ -1,7 +1,6 @@
 /build/
 /user.yaml
 /installation.yaml
-/weasel.custom.yaml
 /lua/*.dll
 /user_memory.tsv
 /sync/

@@ -20,7 +20,9 @@ if (-not (Test-Path $rustDll)) { throw "missing $rustDll; run cargo build --rele
 if (-not (Test-Path $bridgeDll)) { throw "missing $bridgeDll; build the Lua bridge first" }
 
 Copy-Item (Join-Path $repo 'coxhup-rime\default.custom.yaml') $userDir -Force
+Copy-Item (Join-Path $repo 'coxhup-rime\weasel.custom.yaml') $userDir -Force
 Copy-Item (Join-Path $repo 'coxhup-rime\rime.lua') $userDir -Force
+Copy-Item (Join-Path $repo 'rime-coxhup\tools\Install-RimePackage.ps1') $userDir -Force
 Copy-Item (Join-Path $repo 'coxhup-rime\lua\coxhup.lua') (Join-Path $userDir 'lua') -Force
 Copy-Item (Join-Path $repo 'rime-coxhup\schema\coxhup-package.schema.yaml') `
   (Join-Path $userDir 'coxhup.schema.yaml') -Force
@@ -54,7 +56,21 @@ Install:
 4. Select the coxhup schema and type, for example, ni / qrli / yiqinuli.
 
 The schema uses paths relative to this user directory; move the directory as
-a whole. `data/lm.gram` is optional; without it, fixed sentence pruning is used.
+a whole. `data/lm.gram` is optional; without it, multiword candidates are
+hidden and coxhup logs a warning. The included weasel.custom.yaml switches
+the candidate window to a horizontal Fluent light skin and enables inline
+preedit so input is shown in the target application.
+
+Install with:
+
+  .\Install-RimePackage.ps1 -RimeUserDir "$env:APPDATA\Rime"
+
+The installer backs up conflicting default/weasel customization files.
 '@ | Set-Content (Join-Path $userDir 'README.md') -Encoding UTF8
 
+$zip = Join-Path $package 'coxhup-rime.zip'
+if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
+Compress-Archive -Path (Join-Path $userDir '*') -DestinationPath $zip -Force
+
 Write-Output "package ready: $userDir"
+Write-Output "zip: $zip"

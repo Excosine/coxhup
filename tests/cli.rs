@@ -1,10 +1,11 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod support;
 
-use coxhup::{Backend, Decoder, LearningRecord, LearningSelection};
+use coxhup::{Backend, Decoder, DecoderConfig, LearningRecord, LearningSelection};
 use support::{VirtualIme, PAGE_SIZE};
 
 fn bin() -> &'static str {
@@ -12,9 +13,20 @@ fn bin() -> &'static str {
 }
 
 fn run_cli(input: &str, args: &[&str]) -> String {
+    static RUN_ID: AtomicUsize = AtomicUsize::new(0);
+    let test_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-tmp");
+    std::fs::create_dir_all(&test_dir).expect("create test tmp");
+    let user_path = test_dir.join(format!(
+        "cli-user-{}-{}.tsv",
+        std::process::id(),
+        RUN_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&user_path);
     let mut child = Command::new(bin())
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(args)
+        .arg("--user")
+        .arg(&user_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -35,6 +47,7 @@ fn run_cli(input: &str, args: &[&str]) -> String {
         "coxhup failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let _ = std::fs::remove_file(&user_path);
     String::from_utf8(out.stdout).expect("stdout must be utf-8")
 }
 
@@ -56,26 +69,26 @@ fn single_char_lists_and_narrowing() {
     // bib：8 个完整单字候选之后，末键 b 也作为半音节给出词预测。
     assert!(out.contains(" 1. 比  (b)"), "output:\n{out}");
     assert!(out.contains(" 9. 必备  (w)"), "output:\n{out}");
-    assert!(out.contains("共 38 个候选"), "output:\n{out}");
+    assert!(out.contains("共 46 个候选"), "output:\n{out}");
 
     // bibb：完整单字候选之后，也有半音节预测。
     assert!(out.contains(" 1. 比\n"), "output:\n{out}");
     assert!(out.contains(" 2. 毙\n"), "output:\n{out}");
     assert!(out.contains(" 5. 比比  (i)"), "output:\n{out}");
-    assert!(out.contains("共 7 个候选"), "output:\n{out}");
+    assert!(out.contains("共 16 个候选"), "output:\n{out}");
 
     // bir：完整单字之后，r 也可以视为下一字半音，预测 比如(u)。
     assert!(out.contains(" 1. 俾  (u)"), "output:\n{out}");
     assert!(out.contains(" 2. 佖  (b)"), "output:\n{out}");
     assert!(out.contains(" 3. 比如  (u)"), "output:\n{out}");
-    assert!(out.contains("共 18 个候选"), "output:\n{out}");
+    assert!(out.contains("共 28 个候选"), "output:\n{out}");
 
     // biru：两字词“比如”排在单字“俾”之前；之后附带前缀候选（bi 的单字）
     assert!(out.contains(" 1. 比如  (n)"), "output:\n{out}");
     assert!(out.contains(" 2. 俾\n"), "output:\n{out}");
     assert!(out.contains(" 3. 必入  (p)"), "output:\n{out}");
     assert!(out.contains(" 4. 比\n"), "output:\n{out}");
-    assert!(out.contains("共 71 个候选"), "output:\n{out}");
+    assert!(out.contains("共 13 个候选"), "output:\n{out}");
 }
 
 #[test]
@@ -86,10 +99,7 @@ fn word_segmentation_with_prefix_candidates() {
     assert!(out.contains(" 1. 连绵  (s)"), "output:\n{out}");
     assert!(out.contains(" 2. 脸面  (a)"), "output:\n{out}");
     assert!(out.contains(" 3. 连\n"), "output:\n{out}");
-    assert!(
-        out.contains("共 31 个候选（显示前 20 个）"),
-        "output:\n{out}"
-    );
+    assert!(out.contains("共 12 个候选\n"), "output:\n{out}");
 
     // 中间形码（首字 z）、末字形码（s / sj）都接受；
     // 完整候选的提示统一为下一个有效键。
@@ -103,10 +113,7 @@ fn five_key_input_is_not_rejected_by_frontend() {
     let out = run_cli("bibib\n", &[]);
     assert!(out.contains(" 1. 比比  (b)"), "output:\n{out}");
     assert!(out.contains(" 2. 比\n"), "output:\n{out}");
-    assert!(
-        out.contains("共 70 个候选（显示前 20 个）"),
-        "output:\n{out}"
-    );
+    assert!(out.contains("共 15 个候选\n"), "output:\n{out}");
 }
 
 #[test]
@@ -115,10 +122,9 @@ fn multi_word_candidates() {
     // 没有用户高权重时，2+2 等句子模式候选默认被软剪枝；
     // 前缀候选仍然保留，供用户分两次选择。
     assert!(!out.contains("比如比如"), "output:\n{out}");
-    assert!(out.contains(" 1. 比如\n"), "output:\n{out}");
-    assert!(out.contains(" 2. 俾\n"), "output:\n{out}");
-    assert!(out.contains(" 3. 必入\n"), "output:\n{out}");
-    assert!(out.contains("共 3 个候选"), "output:\n{out}");
+    assert!(out.contains("11. 比如\n"), "output:\n{out}");
+    assert!(out.contains("12. 必入\n"), "output:\n{out}");
+    assert!(out.contains("共 12 个候选"), "output:\n{out}");
 }
 
 #[test]
@@ -130,13 +136,14 @@ fn prefix_candidates_allow_two_step_composition() {
         "output:\n{out}"
     );
     assert!(
-        out.contains("共 25 个候选（显示前 20 个）"),
+        out.contains("共 33 个候选（显示前 20 个）"),
         "output:\n{out}"
     );
     assert!(
-        out.contains(" 1. 神力  (v)\n 2. 身历  (i)\n 3. 神\n 4. 身\n共 4 个候选\n"),
+        out.contains(" 1. 神力  (v)\n 2. 身历  (i)\n 3. 神\n 4. 深\n 5. 身\n 6. 甚\n"),
         "output:\n{out}"
     );
+    assert!(out.contains("共 12 个候选\n"), "output:\n{out}");
 }
 
 #[test]
@@ -147,21 +154,71 @@ fn half_typed_pinyin_prediction() {
         "output:\n{out}"
     );
     assert!(
-        out.contains("共 29 个候选（显示前 20 个）"),
+        out.contains("共 38 个候选（显示前 20 个）"),
         "output:\n{out}"
     );
     assert!(
         out.contains(
-            " 1. 权利  (i)\n 2. 权力  (i)\n 3. 权略  (t)\n 4. 权量  (l)\n 5. 权\n 6. 棬\n共 6 个候选"
+            " 1. 权利  (i)\n 2. 权力  (i)\n 3. 权略  (t)\n 4. 权量  (l)\n 5. 全\n 6. 权\n"
         ),
         "output:\n{out}"
     );
+    assert!(out.contains("共 14 个候选"), "output:\n{out}");
     // 单独一个首键现在是半音节预测：给出常用字顺序的单字预测。
     assert!(out.contains(" 1. 请  (k)"), "output:\n{out}");
     assert!(
         out.contains("共 100 个候选（显示前 20 个）"),
         "output:\n{out}"
     );
+}
+
+fn select_text(ime: &mut VirtualIme, decoder: &Decoder, text: &str) {
+    let candidates = ime.candidates(decoder);
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.text == text)
+        .unwrap_or_else(|| {
+            panic!(
+                "missing candidate {text:?}; buffer={:?}, candidates={:?}",
+                ime.buffer(),
+                candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+            )
+        });
+    while ime.page() < index / PAGE_SIZE {
+        assert!(ime.next_page(decoder));
+    }
+    ime.select(decoder, index % PAGE_SIZE);
+}
+
+#[test]
+fn partial_selection_builds_name_one_character_at_a_time() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let mut ime = VirtualIme::new();
+    for ch in "annasitaxx".chars() {
+        ime.push_char(ch);
+    }
+    for ch in ["安", "娜", "丝", "塔", "夏"] {
+        let candidates = ime.candidates(&decoder);
+        let candidate = candidates
+            .iter()
+            .find(|candidate| candidate.text == ch)
+            .unwrap_or_else(|| {
+                panic!(
+                    "partial candidate {ch:?} missing; buffer={:?}",
+                    ime.buffer()
+                )
+            });
+        assert_eq!(candidate.consumed, 2, "candidate {ch:?}");
+        select_text(&mut ime, &decoder, ch);
+    }
+    assert_eq!(ime.committed(), "安娜丝塔夏");
 }
 
 #[test]
@@ -215,13 +272,22 @@ fn candidate_line_format_matches_spec() {
 #[test]
 fn multi_marker_and_unified_hints() {
     let out = run_cli("qrmli\nqrmliv\nqrmlih\n", &["--limit", "10"]);
+    assert!(
+        out.contains(" 1. 权利  (h)\n 2. 权力  (v)\n 3. 全\n 4. 权\n"),
+        "output:\n{out}"
+    );
+    assert!(
+        out.contains(" 1. 权力  (p)\n 2. 权利状  (l)\n 3. 权利者  (e)\n 4. 全\n 5. 权\n"),
+        "output:\n{out}"
+    );
+    assert!(
+        out.contains(" 1. 权利  (d)\n 2. 全\n 3. 权\n"),
+        "output:\n{out}"
+    );
     assert_eq!(
-        out,
-        concat!(
-            " 1. 权利  (h)\n 2. 权力  (v)\n 3. 权\n 4. 棬\n共 4 个候选\n",
-            " 1. 权力  (p)\n 2. 权利状  (l)\n 3. 权利者  (e)\n 4. 权\n 5. 棬\n共 5 个候选\n",
-            " 1. 权利  (d)\n 2. 权\n 3. 棬\n共 3 个候选\n"
-        )
+        out.matches("共 12 个候选（显示前 10 个）").count(),
+        2,
+        "output:\n{out}"
     );
 }
 
@@ -389,7 +455,7 @@ fn real_decoder_two_step_composition_and_prediction() {
 }
 
 #[test]
-fn sentence_mode_soft_prunes_multiword_candidates() {
+fn missing_lm_hides_multiword_but_keeps_partial() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let decoder = Decoder::load(
         &root.join("data/base_table.tsv"),
@@ -407,34 +473,11 @@ fn sentence_mode_soft_prunes_multiword_candidates() {
     assert!(
         !c.iter()
             .any(|x| x.text == "守住歹徒" || x.text == "受助歹徒"),
-        "存在单分词时 2+2 应被软剪枝: {:?}",
+        "没有 LM 时不应展示多词候选: {:?}",
         c
     );
-    // 软剪枝不删除前缀候选，用户仍可先选 守住，再选 歹徒。
+    // 部分选择候选仍然保留，用户可先选 守住，再选 歹徒。
     assert!(c.iter().any(|x| x.text == "守住"));
-
-    // 用户权重足够高时，被软剪枝的完整 2+2 候选重新出现。
-    let record = LearningRecord {
-        input: "uzvuddtu".to_string(),
-        text: "受助歹徒".to_string(),
-        selections: vec![LearningSelection {
-            text: "受助歹徒".to_string(),
-            segments: vec!["受助".to_string(), "歹徒".to_string()],
-            consumed: 8,
-            predicted: None,
-            rank: None,
-            base: Some("uzvuddtu".to_string()),
-        }],
-    };
-    for _ in 0..12 {
-        decoder.learn_commit(&record);
-    }
-    let c = decoder.candidates("uzvuddtu");
-    assert!(
-        c.iter().any(|x| x.text == "受助歹徒"),
-        "candidates: {:?}",
-        c
-    );
 }
 
 #[test]
@@ -602,17 +645,21 @@ fn user_memory_persists_and_reloads() {
 #[test]
 fn user_memory_records_selected_multiword() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let decoder = Decoder::load(
+    let mut config = DecoderConfig::default();
+    // 这个测试只覆盖多词 DP/用户记忆，不依赖 LM。
+    config.allow_multiword_without_lm = true;
+    let decoder = Decoder::load_with_config(
         &root.join("data/base_table.tsv"),
         &root.join("data/char_freq.tsv"),
         &root.join("data/word_lexicon.tsv"),
+        config,
     )
     .expect("load real decoder data");
 
     let before = decoder.candidates("birubiru");
     assert!(
-        !before.iter().any(|c| c.text == "必入必入"),
-        "默认应软剪枝: {before:?}"
+        before.iter().any(|c| c.text == "必入必入"),
+        "测试配置应允许显示多词候选: {before:?}"
     );
     let record = LearningRecord {
         input: "birubiru".to_string(),

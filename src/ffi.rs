@@ -52,6 +52,11 @@ pub extern "C" fn coxhup_open(
     let lm_path = data_dir.join("lm.gram");
     if lm_path.exists() {
         config.language_model = Some(lm_path);
+    } else {
+        eprintln!(
+            "coxhup 警告: 未找到 LM 模型 {}；多词候选将隐藏",
+            lm_path.display()
+        );
     }
     match Decoder::load_with_index(
         &data_dir.join("base_table.tsv"),

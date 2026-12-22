@@ -199,6 +199,14 @@ local function init(env)
   data_dir = resolve(data_dir)
   rust_dll = resolve(rust_dll)
 
+  local lm_file = io.open(data_dir .. "/lm.gram", "rb")
+  if lm_file then
+    lm_file:close()
+  elseif log and log.warning then
+    log.warning("coxhup: 未找到 LM 模型 " .. data_dir ..
+      "/lm.gram；多词候选将隐藏")
+  end
+
   local user_memory = resolve(config:get_string("coxhup/user_memory"))
   -- Test/CI override; production normally uses the schema path.
   local env_user_memory =

@@ -55,16 +55,18 @@ max_partial_words = 5
 - 删除 `soft_prune_sentences`；
 - 删除 `sentence_user_count_threshold`；
 - 删除基于这些字段的 `sentence_is_soft_pruned*`；
-- 删除 `sentence_lm_threshold` 作为隐藏门控；
-- 多词候选仍受 `max_multiword_candidates` 数量预算限制。
+- 多词候选仍受 `max_multiword_candidates` 数量预算限制；
+- 保留 `sentence_lm_threshold` 作为 LM 质量门槛，不再使用用户选择计数判断句子。
 
-有 LM 时，LM 分数继续加入多词候选的排序分。没有 LM 时：
+有 LM 时，LM 分数继续加入多词候选的排序分；低于 `sentence_lm_threshold` 的
+多词候选不展示。没有 LM 时：
 
 - 完整候选、部分候选和预测候选仍可用；
-- 多词候选不再被旧的用户计数规则隐藏，只按现有分数和预算排序；
+- 多词候选默认隐藏；
 - 在 Rust FFI 打开会话和 Lua translator 初始化时输出警告，提示缺少
   `data/lm.gram`；
-- 不自动下载模型。
+- 不自动下载模型；
+- `allow_multiword_without_lm` 仅作为测试内部开关，默认关闭。
 
 预测候选只保留单词级预测，不生成多词预测句子。
 

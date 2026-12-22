@@ -38,6 +38,12 @@ pub struct DecoderConfig {
     pub max_words_per_base: usize,
     /// 多词组合（如 2+2）在完整候选中最多保留多少个；单字/单词候选不受此限制。
     pub max_multiword_candidates: usize,
+    /// 部分选择中首字候选的数量上限。
+    pub max_partial_chars: usize,
+    /// 部分选择中首词候选的数量上限。
+    pub max_partial_words: usize,
+    /// 预测候选被选中时的用户计数权重。
+    pub prediction_user_weight: f64,
     /// 用户选择计数带来的得分增益系数。
     pub user_boost: f64,
     /// 用户自组词的额外初始增益。
@@ -46,12 +52,10 @@ pub struct DecoderConfig {
     pub long_input_threshold: usize,
     /// 长输入的每状态 beam 上限。
     pub long_input_k: usize,
-    /// 当整个输入存在单词（单分词）候选时，把多词候选项软剪枝（默认不展示）。
-    pub soft_prune_sentences: bool,
-    /// 被软剪枝的多词候选需要多少用户加权选择计数才重新出现。
-    pub sentence_user_count_threshold: f64,
-    /// 多词序列的 LM 得分低于此值时仍作为句子软剪枝。
+    /// 多词候选的 LM 最低分；低于此值时作为低质量句子隐藏。
     pub sentence_lm_threshold: f64,
+    /// 仅用于测试/调试：允许没有 LM 时保留多词候选。默认关闭。
+    pub allow_multiword_without_lm: bool,
     /// LM 得分加入候选总分的权重。
     pub lm_weight: f64,
     /// 被跳过候选每次降低的用户计数。
@@ -74,13 +78,15 @@ impl Default for DecoderConfig {
             k_per_state: 128,
             max_words_per_base: 64,
             max_multiword_candidates: 20,
+            max_partial_chars: 10,
+            max_partial_words: 5,
+            prediction_user_weight: 0.5,
             user_boost: 0.6,
             user_word_boost: 1.0,
             long_input_threshold: 8,
             long_input_k: 32,
-            soft_prune_sentences: true,
-            sentence_user_count_threshold: 10.0,
             sentence_lm_threshold: -8.0,
+            allow_multiword_without_lm: false,
             lm_weight: 1.0,
             negative_feedback_weight: 0.2,
             language_model: None,
@@ -258,27 +264,15 @@ impl Decoder {
         let full = self.decode_complete(s);
         cache.insert(s.to_string(), full.clone());
 
-        // 整串已经只是单字时，不再塞入更短前缀候选，避免干扰单字选择。
-        // 整串是词/短语，或整串没有完整候选时，才附上前缀候选，用于两步组词。
-        let add_prefix = full.is_empty() || full.iter().any(|path| path.text.chars().count() >= 2);
-
         // 预测不再只在完整候选为空时启动：最后一个键始终可以尝试当作
         // “下一字半音”，前面的输入 + 这个半音能对上一个词条就给出预测。
-        // 例如 ksb(空) + g(格的首键) 会同时给出 空 和 空格(e)。
         // 单独一个首键走另一套上下文无关的单字预测。
         let predictions = if s.len() == 1 {
             self.half_syllable_single_char_predictions(s)
         } else {
             self.half_syllable_word_predictions(s, &mut cache)
         };
-
-        // 后半截已经无法解析的前缀回退只服务于预测状态；普通错码不靠前缀
-        // 制造“看似可用”的部分候选。
-        let prefix = if add_prefix {
-            self.choose_prefix(s, &mut cache, !predictions.is_empty())
-        } else {
-            None
-        };
+        let partial = self.partial_selection_candidates(s, caret);
 
         let mut out: Vec<Candidate> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -291,11 +285,9 @@ impl Decoder {
         for candidate in self.candidates_from_predictions(&predictions, s.len(), caret) {
             push_unique(&mut out, &mut seen, candidate);
         }
-
-        if let Some((len, paths)) = prefix {
-            for candidate in self.candidates_from_paths(&paths, len, None, caret) {
-                push_unique(&mut out, &mut seen, candidate);
-            }
+        // 部分选择服务于生僻字、专名和句子，放在最后，不抢占常用完整候选。
+        for candidate in partial {
+            push_unique(&mut out, &mut seen, candidate);
         }
 
         out.truncate(self.config.max_candidates);
@@ -314,40 +306,64 @@ impl Decoder {
         cache.get(s).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// 选择用于两步组词的前缀：
-    /// - 优先取“最长且剩余输入本身也能完整解析”的前缀；
-    /// - 找不到时回退为“最长的有候选的合法前缀”（用于后半截尚未完整的状态）。
-    fn choose_prefix(
-        &self,
-        s: &str,
-        cache: &mut HashMap<String, Vec<CandidatePath>>,
-        allow_incomplete_suffix: bool,
-    ) -> Option<(usize, Vec<CandidatePath>)> {
-        if s.len() < 2 {
-            return None;
+    /// 当前输入段的部分选择候选：首个 token 只消费输入前缀，剩余输入继续
+    /// 由 Rime 作为下一段处理。单字和词都属于这类候选，放在完整/预测候选之后。
+    fn partial_selection_candidates(&self, s: &str, caret: usize) -> Vec<Candidate> {
+        if s.len() < 3 {
+            return Vec::new();
         }
-        let mut fallback: Option<usize> = None;
-        for len in (1..s.len()).rev() {
-            let prefix_s = &s[..len];
-            if self.decode_cached(cache, prefix_s).is_empty() {
+        let mut by_text: HashMap<String, TokenOption> = HashMap::new();
+        for token in self.tokens_at(s, 0) {
+            if token.end >= s.len() {
                 continue;
             }
-            let suffix_s = &s[len..];
-            if !self.decode_cached(cache, suffix_s).is_empty() {
-                let paths = self.decode_cached(cache, prefix_s).to_vec();
-                return Some((len, paths));
-            }
-            if fallback.is_none() {
-                fallback = Some(len);
-            }
-        }
-        if allow_incomplete_suffix {
-            if let Some(len) = fallback {
-                let paths = self.decode_cached(cache, &s[..len]).to_vec();
-                return Some((len, paths));
+            let replace = match by_text.get(&token.text) {
+                None => true,
+                Some(old) => {
+                    token.end > old.end || (token.end == old.end && token.score > old.score)
+                }
+            };
+            if replace {
+                by_text.insert(token.text.clone(), token);
             }
         }
-        None
+        let mut chars: Vec<TokenOption> = Vec::new();
+        let mut words: Vec<TokenOption> = Vec::new();
+        for token in by_text.into_values() {
+            if token.char_len == 1 {
+                chars.push(token);
+            } else {
+                words.push(token);
+            }
+        }
+        let sort_tokens = |a: &TokenOption, b: &TokenOption| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.text.cmp(&b.text))
+        };
+        chars.sort_by(sort_tokens);
+        words.sort_by(sort_tokens);
+        chars.truncate(self.config.max_partial_chars);
+        words.truncate(self.config.max_partial_words);
+
+        let mut out = Vec::with_capacity(chars.len() + words.len());
+        for token in chars.into_iter().chain(words) {
+            let path = CandidatePath {
+                text: token.text,
+                score: token.score,
+                spans: token.spans,
+                base: token.base,
+                segments: token.segments,
+            };
+            if let Some(candidate) = self
+                .candidates_from_paths(std::slice::from_ref(&path), token.end, None, caret)
+                .into_iter()
+                .next()
+            {
+                out.push(candidate);
+            }
+        }
+        out
     }
 
     /// 预测阶段的第一层早期剪枝：只用词表基础码前缀判断哪些第二键
@@ -539,9 +555,8 @@ impl Decoder {
                 if path.text.chars().count() < 2 {
                     continue;
                 }
-                // 预测也必须是词，而不是把多词句子一并预测出来；
-                // 只有用户权重足够高的句子模式组合才允许保留。
-                if self.sentence_is_soft_pruned(path) {
+                // 预测只做单词补全，不预测多词句子。
+                if path.segments.len() > 1 {
                     continue;
                 }
                 let replace = best
@@ -667,6 +682,18 @@ impl Decoder {
         Some(total)
     }
 
+    /// 多词候选只由 LM 质量门槛控制。没有 LM 时不展示多词候选，
+    /// 由打开会话/初始化时的警告提示用户。
+    fn multiword_is_hidden(&self, segments: &[String]) -> bool {
+        if segments.len() <= 1 {
+            return false;
+        }
+        match self.lm_sequence_score(segments) {
+            Some(score) => score < self.config.sentence_lm_threshold,
+            None => !self.config.allow_multiword_without_lm,
+        }
+    }
+
     fn marker_prior(&self, p: u8, is_last: bool) -> f64 {
         if p == 0 {
             return 0.0;
@@ -713,25 +740,6 @@ impl Decoder {
 
     fn user_boost(&self, text: &str) -> f64 {
         self.user.borrow().boost(text) * self.config.user_boost
-    }
-
-    /// 多词序列的软剪枝判断：有 LM 时用 LM 阈值决定，没有 LM 时退回
-    /// “默认隐藏，用户权重足够高才放回”的旧行为。
-    fn sentence_is_soft_pruned_segments(&self, text: &str, segments: &[String]) -> bool {
-        if !self.config.soft_prune_sentences || segments.len() <= 1 {
-            return false;
-        }
-        if self.user.borrow().count(text) >= self.config.sentence_user_count_threshold {
-            return false;
-        }
-        if let Some(score) = self.lm_sequence_score(segments) {
-            return score < self.config.sentence_lm_threshold;
-        }
-        true
-    }
-
-    fn sentence_is_soft_pruned(&self, path: &CandidatePath) -> bool {
-        self.sentence_is_soft_pruned_segments(&path.text, &path.segments)
     }
 
     fn dynamic_char_score(&self, info: &CharInfo) -> f64 {
@@ -1050,9 +1058,8 @@ impl Decoder {
         let mut seen: HashSet<String> = HashSet::new();
         let mut out: Vec<CandidatePath> = Vec::new();
         let mut multiword_count = 0usize;
-        // 多词组合统一视为“句子模式”：默认软剪枝，不展示；
-        // 只有用户对该组合的加权选择计数足够高
-        // （sentence_user_count_threshold）时才重新放出来。
+        // 多词组合不再做固定句子判定；有 LM 时按 LM 分数排序，
+        // 没有 LM 时按基础分数排序，数量由 max_multiword_candidates 控制。
         for path in all {
             if !seen.insert(path.text.clone()) {
                 continue;
@@ -1060,10 +1067,10 @@ impl Decoder {
             if path.spans.is_empty() {
                 continue;
             }
-            if self.sentence_is_soft_pruned_segments(&path.text, &path.segments) {
-                continue;
-            }
             if path.segments.len() > 1 {
+                if self.multiword_is_hidden(&path.segments) {
+                    continue;
+                }
                 if multiword_count >= self.config.max_multiword_candidates {
                     continue;
                 }
@@ -1113,12 +1120,15 @@ impl Backend for Decoder {
         let mut user = self.user.borrow_mut();
         for step in &record.selections {
             // 第一版反馈：越靠前的候选（排名越小）贡献越大；翻页/跳过暂未参与。
-            let weight = match step.rank {
+            let mut weight = match step.rank {
                 Some(0) => 1.0,
                 Some(rank) if rank < 10 => 0.8,
                 Some(_) => 0.5,
                 None => 1.0,
             };
+            if step.predicted.is_some() {
+                weight *= self.config.prediction_user_weight;
+            }
             user.bump_weighted(&step.text, weight);
             // 单步选中临时用户词也算一次考察；不因此新建用户词。
             user.observe_user_word(
@@ -1226,10 +1236,10 @@ mod tests {
         Decoder::from_parts(chars, lexicon, config)
     }
 
-    /// 句子模式软剪枝关闭时的解码器，用于单独测试多词分词机制。
-    fn decoder_allowing_sentences() -> Decoder {
+    /// 测试多词 DP 时允许在无 LM 的夹具上保留多词候选。
+    fn decoder_allowing_multiword() -> Decoder {
         let mut config = DecoderConfig::default();
-        config.soft_prune_sentences = false;
+        config.allow_multiword_without_lm = true;
         decoder_with_config(config)
     }
 
@@ -1278,8 +1288,9 @@ mod tests {
         assert_eq!(c[0].consumed, 5);
         assert_eq!(c[0].hint.as_deref(), Some("j"));
 
-        // 但错误标记无法匹配。
-        assert!(d.candidates("lmxmm").is_empty());
+        // 错误标记无法形成完整候选；首字部分选择仍然保留。
+        let c = d.candidates("lmxmm");
+        assert!(c.iter().all(|candidate| candidate.consumed < "lmxmm".len()));
     }
 
     #[test]
@@ -1347,7 +1358,7 @@ mod tests {
         // bir 有完整单字候选（俾/佖），但最后键 r 也可以视为 ru 的半音，
         // 因此同时预测 比如(u)。
         let c = d.candidates("bir");
-        assert_eq!(texts(&c), vec!["俾", "佖", "比如"]);
+        assert_eq!(texts(&c), vec!["俾", "佖", "比如", "比", "毙"]);
         assert!(c[0].predicted.is_none());
         assert!(c[1].predicted.is_none());
         let biru = find(&c, "比如");
@@ -1366,7 +1377,7 @@ mod tests {
     fn full_marker_and_normalization() {
         let d = decoder();
         let c = d.candidates("bibb");
-        assert_eq!(texts(&c), vec!["比", "毙"]);
+        assert_eq!(texts(&c), vec!["比", "毙", "俾", "佖"]);
         assert!(c.iter().all(|x| x.hint.is_none()));
         let up = d.candidates("BI");
         assert!(texts(&up).contains(&"比"));
@@ -1374,7 +1385,7 @@ mod tests {
 
     #[test]
     fn multi_word_segmentation() {
-        let d = decoder_allowing_sentences();
+        let d = decoder_allowing_multiword();
         let c = d.candidates("birubiru");
         assert!(
             texts(&c).contains(&"比如比如"),
@@ -1385,7 +1396,7 @@ mod tests {
 
     #[test]
     fn multiword_cap_segments_and_user_word_overlay() {
-        let c = decoder_allowing_sentences().candidates("birubiru");
+        let c = decoder_allowing_multiword().candidates("birubiru");
         let combo = find(&c, "比如比如");
         assert_eq!(combo.segments, vec!["比如".to_string(), "比如".to_string()]);
         assert_eq!(combo.base.as_deref(), Some("birubiru"));
@@ -1394,7 +1405,7 @@ mod tests {
         let lexicon = Lexicon::parse(WORDS).unwrap();
         let mut config = DecoderConfig::default();
         config.max_multiword_candidates = 1;
-        config.soft_prune_sentences = false;
+        config.allow_multiword_without_lm = true;
         let limited = Decoder::from_parts(chars, lexicon, config);
         let c = limited.candidates("lmmmlmmm");
         assert_eq!(
@@ -1441,7 +1452,7 @@ mod tests {
 
     #[test]
     fn user_memory_boosts_combination_ranking() {
-        let d = decoder_allowing_sentences();
+        let d = decoder_allowing_multiword();
         let before = d.candidates("lmmmlmmm");
         let old_rank = before
             .iter()
@@ -1476,10 +1487,34 @@ mod tests {
     }
 
     #[test]
+    fn prediction_selection_has_lower_memory_weight() {
+        let d = decoder();
+        let record = LearningRecord {
+            input: "bi".to_string(),
+            text: "比".to_string(),
+            selections: vec![LearningSelection {
+                text: "比".to_string(),
+                segments: vec!["比".to_string()],
+                consumed: 2,
+                predicted: Some("i".to_string()),
+                rank: Some(0),
+                base: Some("bi".to_string()),
+            }],
+        };
+        d.learn_commit(&record);
+        assert!((d.user_memory().count("比") - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
     fn permissive_on_bad_input() {
         let d = decoder();
         for bad in ["", "bi1", "bi ru", "lmxmm", "zzzz", "b".repeat(13).as_str()] {
-            assert!(d.candidates(bad).is_empty(), "input {bad:?}");
+            assert!(
+                d.candidates(bad)
+                    .iter()
+                    .all(|candidate| candidate.consumed < bad.len()),
+                "input {bad:?}"
+            );
         }
     }
 }

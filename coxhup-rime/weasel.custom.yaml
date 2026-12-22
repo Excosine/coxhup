@@ -1,0 +1,46 @@
+patch:
+  style/color_scheme: coxhup_fluent
+  style/horizontal: true
+  style/inline_preedit: true
+  style/preedit_type: composition
+  style/font_face: "Microsoft YaHei UI"
+  style/label_font_face: "Segoe UI"
+  style/comment_font_face: "Microsoft YaHei UI"
+  style/font_point: 15
+  style/label_font_point: 12
+  style/comment_font_point: 11
+  style/label_format: "%s"
+  style/comment_format: "  %s"
+  style/display_tray_icon: false
+  style/layout/round_corner: 8
+  style/layout/corner_radius: 8
+  style/layout/shadow_radius: 10
+  style/layout/shadow_offset_x: 0
+  style/layout/shadow_offset_y: 4
+  style/layout/border_width: 1
+  style/layout/margin_x: 12
+  style/layout/margin_y: 8
+  style/layout/spacing: 8
+  style/layout/candidate_spacing: 8
+  style/layout/hilite_spacing: 6
+  style/layout/hilite_padding: 4
+  style/layout/align_type: left
+  style/layout/min_width: 0
+  style/layout/max_width: 900
+
+  preset_color_schemes/coxhup_fluent:
+    name: "Fluent Light"
+    author: "coxhup"
+    back_color: 0xF7F7F9
+    border_color: 0xDDDDE2
+    shadow_color: 0x30000000
+    text_color: 0x1A1A1F
+    candidate_text_color: 0x1A1A1F
+    comment_text_color: 0x6B6B73
+    label_color: 0x6B6B73
+    hilited_text_color: 0x1A1A1F
+    hilited_back_color: 0xF7F7F9
+    hilited_candidate_text_color: 0xFFFFFF
+    hilited_candidate_back_color: 0x005FB8
+    hilited_comment_text_color: 0xDCEBFF
+    hilited_label_color: 0xDCEBFF

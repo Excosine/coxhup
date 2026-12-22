@@ -18,6 +18,7 @@ Weasel
 ## 当前文件
 
 - `default.custom.yaml`：启用 `coxhup` schema，默认每页 5 个候选；
+- `weasel.custom.yaml`：Fluent 浅色横向候选栏、圆角和轻阴影，启用 `inline_preedit`；
 - `coxhup.schema.yaml`：使用 `lua_translator@coxhup_translator`；
 - `rime.lua`：导入 `coxhup` Lua 模块；
 - `lua/coxhup.lua`：Rime candidate / 光标 / 选择学习的 Lua 适配层；
@@ -89,8 +90,16 @@ Lua 适配层会在选择时比较同一输入段内被跳过的候选：如果�
 .\scripts\package.ps1
 ```
 
-会生成 `target\coxhup-rime-package\coxhup-rime`：包含相对路径 schema、Lua 适配层、
-两个 DLL、数据和可选 LM 模型。目标目录可整体作为 Rime 用户目录使用。
+会生成 `target\coxhup-rime-package\coxhup-rime` 和同名 zip：
+包含相对路径 schema、Fluent 主题、Lua 适配层、两个 DLL、数据、可选 LM 模型和
+`Install-RimePackage.ps1`。目标目录可整体作为 Rime 用户目录使用。
+
+界面相关：
+
+- `style/horizontal: true`：横向候选；
+- `style/inline_preedit: true`：输入显示在目标程序文本框；
+- 候选窗口只显示候选和注释；
+- 配色使用 `coxhup_fluent`。
 
 ## 开发用户目录
 
@@ -116,8 +125,12 @@ qrml    -> 权利 / 权力 ...（半音节预测）
 yiqinuli -> 一起努力 / 一起 / 仪器 ...（LM 允许的高搭配多词候选）
 ```
 
-`data/lm.gram` 存在时，Lua 桥打开的 Rust 核心会自动加载词级 octagram 模型；
-`一起努力` 这类高搭配多词候选项不再被固定句子规则全部隐藏。
+`data/lm.gram` 存在时，Lua 桥打开的 Rust 核心会自动加载词级 octagram 模型，
+并用 LM 分数作为多词候选的质量门槛。缺少 `data/lm.gram` 时会输出警告，此时
+多词候选默认隐藏，但完整单字/单词候选和部分选择候选仍可用。
+
+部分选择候选放在完整候选和预测候选之后；输入 `annasitaxx` 时可以逐个选择
+`安`、`娜`、`丝`、`塔`、`夏`。
 
 括号中的形码提示来自 Rust 核心；前缀候选的 `consumed` 会映射到 Rime 的
 `Candidate.end`。上屏事件通过 Lua 选择/提交回调写回 `user_memory.tsv`。

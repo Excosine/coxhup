@@ -90,7 +90,7 @@ double-array，不依赖 Rime 的内部 Grammar 对象：
 - `OctagramLm::query(context, word, is_rear)` 复刻 Rime octagram 的 collocation 打分；
 - 多词候选按相邻词序列累计分数，`is_rear=false` 只用搭配分数，避免把尾部一元奖励当作搭配；
 - 有 LM 时，低分多词候选按 `sentence_lm_threshold` 软剪枝；高分组合允许出现并参与排序；
-- 没有 LM 时退回原先的固定软剪枝；
+- 没有 LM 时输出警告，并默认隐藏多词候选；旧的用户计数句子判定已移除；
 - 用户权重仍优先于 LM：用户反复选中的组合可通过 `sentence_user_count_threshold` 放回。
 
 样例：

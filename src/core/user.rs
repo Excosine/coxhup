@@ -83,6 +83,9 @@ impl UserMemory {
         if let Some(count) = self.counts.get_mut(text) {
             *count = (*count - weight).max(0.0);
         }
+        if self.counts.get(text).is_some_and(|count| *count <= 0.0) {
+            self.counts.remove(text);
+        }
     }
 
     /// 半永久用户词。
@@ -295,7 +298,11 @@ impl UserMemory {
             }
         }
         let mut out = String::from("# coxhup user memory v2\nV\t2\n");
-        let mut counts: Vec<(&String, &f64)> = self.counts.iter().collect();
+        let mut counts: Vec<(&String, &f64)> = self
+            .counts
+            .iter()
+            .filter(|(_, count)| **count > 0.0)
+            .collect();
         counts.sort_by(|a, b| a.0.cmp(b.0));
         for (text, count) in counts {
             out.push_str(&format!("C\t{count}\t{text}\n"));
