@@ -152,8 +152,11 @@ impl CodeTable {
     /// 单字前缀查询：返回所有全码以 `prefix` 开头的候选。
     ///
     /// 排序：分级升序 → 全码升序 → 字码点升序；同一字在同一前缀下只保留一条。
-    /// 核心只做单字，不分析多字或编码切分。
+    /// 核心只做单字，不分析多字或编码切分；空输入返回空列表，不匹配的输入同样返回空。
     pub fn query(&self, prefix: &str) -> Vec<Entry> {
+        if prefix.is_empty() {
+            return Vec::new();
+        }
         let mut hits: Vec<&Entry> = self
             .entries
             .iter()
@@ -174,6 +177,39 @@ impl CodeTable {
             }
         }
         out
+    }
+}
+
+/// 前端从后端拿到的候选视图：只含显示所需的文本和可选提示。
+/// M1 后端返回的是单字；前端不假设候选一定是一个字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub text: String,
+    pub hint: Option<String>,
+}
+
+/// 前端到后端的唯一接口：把当前输入原样交给后端，拿回候选。
+///
+/// 输入是否为空、过长、含非预期字符、是否多字，全部由后端自行处理；
+/// 前端不做校验、截断或改写。空输入返回空列表。
+pub trait Backend {
+    fn candidates(&self, input: &str) -> Vec<Candidate>;
+}
+
+impl Backend for CodeTable {
+    fn candidates(&self, input: &str) -> Vec<Candidate> {
+        let normalized = input.to_ascii_lowercase();
+        self.query(&normalized)
+            .into_iter()
+            .map(|entry| Candidate {
+                text: entry.ch.to_string(),
+                hint: if entry.xing.is_empty() {
+                    None
+                } else {
+                    Some(entry.xing)
+                },
+            })
+            .collect()
     }
 }
 
@@ -235,6 +271,26 @@ mod tests {
             t.query("nw").iter().map(|e| e.ch).collect::<Vec<_>>(),
             vec!['那']
         );
+    }
+
+    #[test]
+    fn backend_contract_is_permissive() {
+        let t = table();
+        assert!(t.query("").is_empty());
+        // 空输入、超过 4 键、非法字符、空串组合都由后端决定：返回空候选而不是报错。
+        for bad in ["", "bibib", "b1", "!", "  ", "b b"] {
+            assert!(
+                t.candidates(bad).is_empty(),
+                "expected no candidates for {bad:?}"
+            );
+        }
+        let got = t.candidates("BI");
+        let texts: Vec<&str> = got.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, vec!["比", "毙", "笔", "俾"]);
+        assert_eq!(got[0].hint.as_deref(), Some("bb"));
+        assert_eq!(got[1].hint.as_deref(), Some("bb"));
+        assert_eq!(got[2].hint.as_deref(), Some("vm"));
+        assert_eq!(got[3].hint.as_deref(), Some("ru"));
     }
 
     #[test]

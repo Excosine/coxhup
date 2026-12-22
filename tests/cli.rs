@@ -102,21 +102,19 @@ fn prefixes_narrow_candidates() {
 }
 
 #[test]
-fn over_four_keys_is_rejected_in_m1() {
+fn over_four_key_input_is_forwarded_without_frontend_rejection() {
     let out = run_cli("bibib\n", &[]);
-    assert_eq!(out, "输入超过 4 键：多字解码将在 M2 支持\n");
+    assert_eq!(out, "共 0 个候选\n");
 }
 
 #[test]
-fn invalid_input_and_no_quit_command() {
+fn arbitrary_input_is_forwarded_and_backend_returns_no_candidates() {
     let out = run_cli("b1\n:q\n\n", &[]);
-    let msg = "请输入 a-z 的码串";
-    assert_eq!(out.matches(msg).count(), 2, "output:\n{out}");
-    assert!(!out.contains("个候选"), "output:\n{out}");
+    assert_eq!(out, "共 0 个候选\n".repeat(3));
 }
 
 #[test]
-fn uppercase_is_normalized_to_lowercase() {
+fn backend_handles_uppercase() {
     let out = run_cli("BI\n", &["--limit", "5"]);
     assert!(out.contains(" 1. 比  (bb)"), "output:\n{out}");
     assert!(out.contains("共 69 个候选"), "output:\n{out}");

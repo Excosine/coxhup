@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::io::{self, Write};
 
 use super::VirtualIme;
-use crate::core::CodeTable;
+use crate::core::Backend;
 
 const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6; // (DWORD)-10
 const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // (DWORD)-11
@@ -154,9 +154,9 @@ impl Drop for ConsoleGuard {
     }
 }
 
-pub fn run(table: &CodeTable) -> Result<(), String> {
+pub fn run(backend: &dyn Backend) -> Result<(), String> {
     let mut guard = ConsoleGuard::enter()?;
-    let result = run_loop(table, guard.in_handle);
+    let result = run_loop(backend, guard.in_handle);
     guard.restore();
     result
 }
@@ -185,8 +185,8 @@ fn read_event(handle: *mut c_void) -> Result<InputRecord, String> {
     Ok(record)
 }
 
-fn draw(ime: &VirtualIme, table: &CodeTable) -> Result<(), String> {
-    let frame = ime.render(table);
+fn draw(ime: &VirtualIme, backend: &dyn Backend) -> Result<(), String> {
+    let frame = ime.render(backend);
     let mut body = String::with_capacity(frame.len() + 8);
     for ch in frame.chars() {
         if ch == '\n' {
@@ -206,15 +206,15 @@ fn draw(ime: &VirtualIme, table: &CodeTable) -> Result<(), String> {
     Ok(())
 }
 
-fn run_loop(table: &CodeTable, in_handle: *mut c_void) -> Result<(), String> {
+fn run_loop(backend: &dyn Backend, in_handle: *mut c_void) -> Result<(), String> {
     let mut ime = VirtualIme::new();
-    draw(&ime, table)?;
+    draw(&ime, backend)?;
 
     loop {
         let record = read_event(in_handle)?;
         match record.event_type {
             WINDOW_BUFFER_SIZE_EVENT => {
-                draw(&ime, table)?;
+                draw(&ime, backend)?;
                 continue;
             }
             KEY_EVENT => {}
@@ -247,26 +247,26 @@ fn run_loop(table: &CodeTable, in_handle: *mut c_void) -> Result<(), String> {
                 ime.backspace();
             }
             0x0D | 0x20 => {
-                ime.select(table, 0);
+                ime.select(backend, 0);
             }
             0x5B => {
                 ime.prev_page();
             }
             0x5D => {
-                ime.next_page(table);
+                ime.next_page(backend);
             }
             0x30 => {
-                ime.select(table, 9);
+                ime.select(backend, 9);
             }
             0x31..=0x39 => {
-                ime.select(table, (code - 0x31) as usize);
+                ime.select(backend, (code - 0x31) as usize);
             }
-            _ if (0x41..=0x5A).contains(&code) || (0x61..=0x7A).contains(&code) => {
-                ime.push_letter(code as u8 as char);
-            }
-            _ => continue,
+            _ => match char::from_u32(code as u32) {
+                Some(ch) if !ch.is_control() => ime.push_char(ch),
+                _ => continue,
+            },
         }
-        draw(&ime, table)?;
+        draw(&ime, backend)?;
     }
     Ok(())
 }
