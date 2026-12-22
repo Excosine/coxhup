@@ -19,8 +19,8 @@ fn main() {
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
-    let text = fs::read_to_string(path)
-        .map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
@@ -136,9 +136,7 @@ fn run() -> Result<(), String> {
                 continue;
             }
             let prefix_ok = code.is_char_boundary(2)
-                && code.as_bytes()[..2]
-                    .iter()
-                    .all(|b| b.is_ascii_lowercase());
+                && code.as_bytes()[..2].iter().all(|b| b.is_ascii_lowercase());
             if !prefix_ok {
                 continue;
             }
@@ -271,8 +269,7 @@ fn run() -> Result<(), String> {
 
     // 写 data/
     let data_dir = root.join("data");
-    fs::create_dir_all(&data_dir)
-        .map_err(|e| format!("创建 {} 失败: {e}", data_dir.display()))?;
+    fs::create_dir_all(&data_dir).map_err(|e| format!("创建 {} 失败: {e}", data_dir.display()))?;
 
     let table_path = data_dir.join("base_table.tsv");
     let report_path = data_dir.join("build_report.md");
@@ -282,8 +279,7 @@ fn run() -> Result<(), String> {
         writeln!(tsv, "{}\t{}\t{}\t{}", e.ch, e.yin, e.xing, e.tier)
             .map_err(|err| err.to_string())?;
     }
-    fs::write(&table_path, tsv)
-        .map_err(|e| format!("写入 {} 失败: {e}", table_path.display()))?;
+    fs::write(&table_path, tsv).map_err(|e| format!("写入 {} 失败: {e}", table_path.display()))?;
 
     // 报告
     let mut report = String::new();

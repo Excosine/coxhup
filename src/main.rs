@@ -3,16 +3,20 @@ use std::path::PathBuf;
 
 use coxhup::CodeTable;
 
+#[cfg(windows)]
+mod win_tui;
+
 const DEFAULT_LIMIT: usize = 20;
 const DEFAULT_TABLE: &str = "data/base_table.tsv";
 
 const USAGE: &str = "用法: coxhup [选项]\n\
 选项:\n\
   --table <路径>   码表 TSV 路径，默认 data/base_table.tsv\n\
-  --limit <N>      最多显示 N 个候选，默认 20\n\
+  --limit <N>      批处理模式最多显示 N 个候选，默认 20\n\
   -h, --help       显示本帮助\n\
-交互模式: 输入 1-4 个小写字母码串并回车；Ctrl+C 退出，无退出命令。\n\
-批处理模式: 标准输入逐行读取码串，读到 EOF 结束。";
+交互模式（Windows 控制台）: 逐键输入 1-4 个小写字母，实时显示候选与辅助码。\n\
+  空格/回车=首选，1-9=选择，0=第 10 个，[ ]=翻页，退格=删键，Esc=清空，Ctrl+C=退出。\n\
+批处理模式（标准输入非终端）: 每行一个码串，逐行输出候选；读到 EOF 结束。";
 
 #[cfg(windows)]
 fn init_console() {
@@ -94,27 +98,38 @@ fn main() {
         }
     };
 
+    if io::stdin().is_terminal() {
+        run_interactive(&table);
+    } else {
+        run_batch(&table, opts.limit);
+    }
+}
+
+#[cfg(windows)]
+fn run_interactive(table: &CodeTable) {
+    if let Err(e) = win_tui::run(table) {
+        eprintln!("交互模式失败: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(windows))]
+fn run_interactive(_table: &CodeTable) {
+    eprintln!("当前平台暂不支持交互模式；请通过标准输入管道进入批处理模式。");
+    std::process::exit(1);
+}
+
+fn run_batch(table: &CodeTable, limit: usize) {
     let stdin = io::stdin();
-    let interactive = stdin.is_terminal();
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut reader = stdin.lock();
     let mut line = String::new();
 
     loop {
-        if interactive {
-            let _ = write!(out, "> ");
-            let _ = out.flush();
-        }
-
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => {
-                if interactive {
-                    let _ = writeln!(out);
-                }
-                break;
-            }
+            Ok(0) => break,
             Ok(_) => {}
             Err(e) => {
                 eprintln!("读取输入失败: {e}");
@@ -139,15 +154,15 @@ fn main() {
 
         let candidates = table.query(&code);
         let total = candidates.len();
-        for (i, e) in candidates.iter().take(opts.limit).enumerate() {
+        for (i, e) in candidates.iter().take(limit).enumerate() {
             if e.xing.is_empty() {
                 let _ = writeln!(out, "{:>2}. {}", i + 1, e.ch);
             } else {
                 let _ = writeln!(out, "{:>2}. {}  ({})", i + 1, e.ch, e.xing);
             }
         }
-        if total > opts.limit {
-            let _ = writeln!(out, "共 {} 个候选（显示前 {} 个）", total, opts.limit);
+        if total > limit {
+            let _ = writeln!(out, "共 {} 个候选（显示前 {} 个）", total, limit);
         } else {
             let _ = writeln!(out, "共 {} 个候选", total);
         }

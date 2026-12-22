@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
+pub mod ime;
+
 /// 基础码表里的一条记录：单字 + 一个读音 + 一个形码 + 分级。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -85,10 +87,7 @@ impl CodeTable {
             if cols.len() != 4 {
                 return Err(TableError::Parse {
                     line: line_no,
-                    message: format!(
-                        "需要 4 列（字、音码、形码、分级），实际 {} 列",
-                        cols.len()
-                    ),
+                    message: format!("需要 4 列（字、音码、形码、分级），实际 {} 列", cols.len()),
                 });
             }
 
@@ -230,8 +229,14 @@ mod tests {
         // 那 has readings na (nasl) and nw (nwsl); one-key prefix "n" matches both.
         let got: Vec<Entry> = t.query("n");
         assert_eq!(got.iter().filter(|e| e.ch == '那').count(), 1);
-        assert_eq!(t.query("na").iter().map(|e| e.ch).collect::<Vec<_>>(), vec!['那']);
-        assert_eq!(t.query("nw").iter().map(|e| e.ch).collect::<Vec<_>>(), vec!['那']);
+        assert_eq!(
+            t.query("na").iter().map(|e| e.ch).collect::<Vec<_>>(),
+            vec!['那']
+        );
+        assert_eq!(
+            t.query("nw").iter().map(|e| e.ch).collect::<Vec<_>>(),
+            vec!['那']
+        );
     }
 
     #[test]
@@ -252,6 +257,9 @@ mod tests {
             CodeTable::parse_str("比\tbi\tbb\t1\n比\tbi\tbb\t1\n"),
             Err(TableError::Duplicate { .. })
         ));
-        assert!(matches!(CodeTable::parse_str("  \n"), Err(TableError::Empty)));
+        assert!(matches!(
+            CodeTable::parse_str("  \n"),
+            Err(TableError::Empty)
+        ));
     }
 }
