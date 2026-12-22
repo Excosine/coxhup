@@ -56,6 +56,7 @@ extern "system" {
     fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
     fn GetConsoleMode(h_console_handle: *mut c_void, lp_mode: *mut u32) -> i32;
     fn SetConsoleMode(h_console_handle: *mut c_void, dw_mode: u32) -> i32;
+    fn FlushConsoleInputBuffer(h_console_input: *mut c_void) -> i32;
     fn ReadConsoleInputW(
         h_console_input: *mut c_void,
         lp_buffer: *mut InputRecord,
@@ -112,6 +113,10 @@ impl ConsoleGuard {
                 SetConsoleMode(out_handle, old_out_mode);
                 return Err("无法切换控制台到逐键输入模式".to_string());
             }
+
+            // 丢弃启动前已经排在控制台输入缓冲里的按键事件（启动命令的尾巴、
+            // 编译等待时按下的键等），避免一启动就把 m 之类的字符带进缓冲。
+            FlushConsoleInputBuffer(in_handle);
 
             let mut guard = Self {
                 in_handle,
