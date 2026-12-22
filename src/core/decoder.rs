@@ -54,6 +54,8 @@ pub struct DecoderConfig {
     pub sentence_lm_threshold: f64,
     /// LM 得分加入候选总分的权重。
     pub lm_weight: f64,
+    /// 被跳过候选每次降低的用户计数。
+    pub negative_feedback_weight: f64,
     /// 可选的 octagram `.gram` 词序列模型路径。
     pub language_model: Option<PathBuf>,
     /// 普通用户词从临时库晋升半永久库的考察次数阈值。
@@ -80,6 +82,7 @@ impl Default for DecoderConfig {
             sentence_user_count_threshold: 10.0,
             sentence_lm_threshold: -8.0,
             lm_weight: 1.0,
+            negative_feedback_weight: 0.2,
             language_model: None,
             user_word_promotion_threshold: 2.0,
             sentence_word_promotion_threshold: 8.0,
@@ -1078,6 +1081,22 @@ impl Decoder {
             }
         }
         out
+    }
+
+    /// Apply negative feedback for candidates skipped before a selection.
+    pub fn learn_rejection(&self, texts: &[String]) {
+        if texts.is_empty() {
+            return;
+        }
+        let mut user = self.user.borrow_mut();
+        for text in texts {
+            user.penalize(text, self.config.negative_feedback_weight);
+        }
+        if let Some(path) = &self.user_path {
+            if let Err(e) = user.save(path) {
+                eprintln!("保存用户记忆失败: {e}");
+            }
+        }
     }
 }
 

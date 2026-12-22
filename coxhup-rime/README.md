@@ -67,7 +67,30 @@ WeaselDeployer.exe /deploy
 ```
 
 它会构建 `rime_regression.exe`，并使用一个临时用户目录调用真实的 Weasel
-`rime.dll`，覆盖候选、提示、前缀选择和用户词落盘。
+`rime.dll`，覆盖候选、提示、前缀选择、用户词落盘和跳过候选的负反馈。
+
+回归测试需要 `data/lm.gram`，可先执行：
+
+```powershell
+.\scripts\fetch-lm.ps1
+```
+
+该模型来自 `rimeinn/octagram-data` 的 essay 词级模型（LGPL），仅本地使用，不入库。
+
+## 负反馈
+
+Lua 适配层会在选择时比较同一输入段内被跳过的候选：如果选中的候选排名更低，
+排名更高的候选会收到 Rust `coxhup_learn_rejection` 负反馈，降低其用户计数。
+用户记忆仍由 Rust 两级库保存。
+
+## 打包
+
+```powershell
+.\scripts\package.ps1
+```
+
+会生成 `target\coxhup-rime-package\coxhup-rime`：包含相对路径 schema、Lua 适配层、
+两个 DLL、数据和可选 LM 模型。目标目录可整体作为 Rime 用户目录使用。
 
 ## 开发用户目录
 

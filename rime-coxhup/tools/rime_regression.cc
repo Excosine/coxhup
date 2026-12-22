@@ -166,6 +166,38 @@ bool Commit(RimeProbe* probe, const char* expected) {
   return true;
 }
 
+bool SelectSingleCommit(RimeProbe* probe,
+                        const char* keys,
+                        const char* text,
+                        const char* expected_commit) {
+  Type(probe, keys);
+  std::vector<CandidateView> candidates;
+  if (!GetCandidates(probe, &candidates)) {
+    return false;
+  }
+  const int index = FindCandidate(candidates, text);
+  if (index < 0) {
+    std::printf("FAIL: candidate %s not found for %s\n", text, keys);
+    return false;
+  }
+  if (!probe->api->select_candidate(probe->session, index)) {
+    std::printf("FAIL: select %s\n", text);
+    return false;
+  }
+  return Commit(probe, expected_commit);
+}
+
+bool FileContains(const char* path, const char* needle) {
+  std::ifstream file(path);
+  const std::string text((std::istreambuf_iterator<char>(file)),
+                         std::istreambuf_iterator<char>());
+  if (text.find(needle) == std::string::npos) {
+    std::printf("FAIL: %s does not contain %s\n", path, needle);
+    return false;
+  }
+  return true;
+}
+
 bool PrefixSelect(RimeProbe* probe, const char* keys, const char* first,
                   const char* second, const char* expected_commit) {
   Type(probe, keys);
@@ -244,6 +276,15 @@ int main(int argc, char** argv) {
     ++failures;
   }
   if (!CandidateAbsent(&probe, "yiqinuli", "仪器努力", &candidates)) {
+    ++failures;
+  }
+  if (!SelectSingleCommit(&probe, "ni", "你", "你")) {
+    ++failures;
+  }
+  if (!SelectSingleCommit(&probe, "ni", "尼", "尼")) {
+    ++failures;
+  }
+  if (!FileContains(user_memory_path, "C\t0.8\t你")) {
     ++failures;
   }
   if (!PrefixSelect(&probe, "nihc", "你", "好", "你好")) {

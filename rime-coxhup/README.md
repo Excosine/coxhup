@@ -239,8 +239,22 @@ data/lm.gram  （可选；来自 rimeinn/octagram-data 的 essay 词级模型）
 `data/lm.gram` 不入库；模型来源为
 `rimeinn/octagram-data`（essay 词级模型，LGPL），可手动下载后放到 `data/lm.gram`。
 
+## 负反馈与打包
+
+Lua 适配层在提交时检查同一个输入段内排名高于最终选择的候选，通过
+`coxhup_learn_rejection` 对这些“被跳过”的候选做小幅负反馈。用户计数不会降到零以下。
+
+打包脚本：
+
+```powershell
+.\scripts\package.ps1
+```
+
+输出 `target\coxhup-rime-package\coxhup-rime`，其中 schema 使用相对于用户目录的路径，
+包含 Lua 适配层、两个 DLL、数据和可选 LM 模型。
+
 ## 尚未接入
 
 - C++ translator 还没有在 Windows Weasel 中动态加载或静态编入验证；当前产品路径是 Lua 路线；
-- 用户记忆的负反馈（翻页/跳过）、衰减和打包还未完成；
-- 当前 `coxhup-rime` schema 仍包含开发机绝对路径。
+- 负反馈目前是“选择排名更低的候选”推断，还没有显式翻页/删除候选事件；
+- 当前发布包还未压缩成 zip 或生成安装器，也还没有自动写入注册表。

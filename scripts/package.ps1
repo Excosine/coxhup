@@ -1,0 +1,60 @@
+param(
+  [string]$OutDir = 'target\coxhup-rime-package',
+  [string]$LmModel = 'data\lm.gram'
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$package = Join-Path $repo $OutDir
+$userDir = Join-Path $package 'coxhup-rime'
+
+if (Test-Path $package) {
+  Remove-Item -LiteralPath $package -Recurse -Force
+}
+New-Item -ItemType Directory -Path (Join-Path $userDir 'lua') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $userDir 'data') -Force | Out-Null
+
+$rustDll = Join-Path $repo 'target\release\coxhup.dll'
+$bridgeDll = Join-Path $repo 'target\coxhup_bridge.dll'
+if (-not (Test-Path $rustDll)) { throw "missing $rustDll; run cargo build --release" }
+if (-not (Test-Path $bridgeDll)) { throw "missing $bridgeDll; build the Lua bridge first" }
+
+Copy-Item (Join-Path $repo 'coxhup-rime\default.custom.yaml') $userDir -Force
+Copy-Item (Join-Path $repo 'coxhup-rime\rime.lua') $userDir -Force
+Copy-Item (Join-Path $repo 'coxhup-rime\lua\coxhup.lua') (Join-Path $userDir 'lua') -Force
+Copy-Item (Join-Path $repo 'rime-coxhup\schema\coxhup-package.schema.yaml') `
+  (Join-Path $userDir 'coxhup.schema.yaml') -Force
+Copy-Item $rustDll (Join-Path $userDir 'lua') -Force
+Copy-Item $bridgeDll (Join-Path $userDir 'lua') -Force
+
+foreach ($name in @('base_table.tsv', 'char_freq.tsv', 'word_lexicon.tsv', 'prefix_tree.bin')) {
+  $source = Join-Path $repo (Join-Path 'data' $name)
+  if (-not (Test-Path $source)) {
+    throw "missing data file $source"
+  }
+  Copy-Item $source (Join-Path $userDir 'data') -Force
+}
+$lmSource = Join-Path $repo $LmModel
+if (Test-Path $lmSource) {
+  Copy-Item $lmSource (Join-Path $userDir 'data\lm.gram') -Force
+}
+
+@'
+# coxhup Rime package
+
+This directory is a Rime user data directory containing the coxhup schema,
+Rust decoder, Lua bridge, data files, and optional octagram language model.
+
+Install:
+
+1. Close Weasel.
+2. Point Weasel's RimeUserDir at this directory, or copy its contents into
+   %AppData%\Rime (merge default.custom.yaml if you already have one).
+3. Run WeaselDeployer.exe /deploy.
+4. Select the coxhup schema and type, for example, ni / qrli / yiqinuli.
+
+The schema uses paths relative to this user directory; move the directory as
+a whole. `data/lm.gram` is optional; without it, fixed sentence pruning is used.
+'@ | Set-Content (Join-Path $userDir 'README.md') -Encoding UTF8
+
+Write-Output "package ready: $userDir"

@@ -75,6 +75,16 @@ impl UserMemory {
         *self.counts.entry(text.to_string()).or_insert(0.0) += weight;
     }
 
+    /// 负反馈：被跳过的候选降低选择计数，但不低于零。
+    pub fn penalize(&mut self, text: &str, weight: f64) {
+        if weight <= 0.0 {
+            return;
+        }
+        if let Some(count) = self.counts.get_mut(text) {
+            *count = (*count - weight).max(0.0);
+        }
+    }
+
     /// 半永久用户词。
     pub fn words(&self) -> &[UserWord] {
         &self.words
@@ -388,6 +398,18 @@ mod tests {
         assert_eq!(loaded.count("比如"), 2.0);
         assert!(loaded.has_word("神里", "ufli"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn negative_feedback_decrements_without_going_negative() {
+        let mut memory = UserMemory::default();
+        memory.bump_weighted("甲", 1.0);
+        memory.penalize("甲", 0.2);
+        assert!((memory.count("甲") - 0.8).abs() < 1e-9);
+        memory.penalize("甲", 2.0);
+        assert_eq!(memory.count("甲"), 0.0);
+        memory.penalize("不存在", 1.0);
+        assert_eq!(memory.count("不存在"), 0.0);
     }
 
     #[test]

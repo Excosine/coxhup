@@ -41,6 +41,12 @@ void coxhup_learn_commit(CoxhupSession* session,
                          const char* text,
                          const char* selections_tsv);
 
+/*
+ * Apply negative feedback to candidates the user skipped before selecting.
+ * texts_tsv contains one candidate text per line.
+ */
+void coxhup_learn_rejection(CoxhupSession* session, const char* texts_tsv);
+
 void coxhup_free_string(char* value);
 
 #ifdef __cplusplus

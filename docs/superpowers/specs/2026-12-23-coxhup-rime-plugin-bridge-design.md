@@ -103,6 +103,14 @@ double-array，不依赖 Rime 的内部 Grammar 对象：
 江泽民 + 童稚 -12.0  -> 丢弃
 ```
 
+## 负反馈与打包
+
+- Rime 的 Lua 选择回调会记录被选中候选及其排名；同一输入段内排名更低被选中时，
+  排名更高的候选通过 `coxhup_learn_rejection` 降低用户计数（每次 0.2，最低 0）；
+- `scripts/package.ps1` 生成相对路径的 Rime 用户目录包，包含 schema、Lua 脚本、
+  Rust/Lua DLL、数据和可选 `lm.gram`；
+- 相对路径由 Lua 的 `rime_api.get_user_data_dir()` 解析。
+
 ## 已知限制
 
 - Lua 路线的查询和上屏学习已经验证；C++ 路线的 commit notifier 仍作为后续插件方案保留；

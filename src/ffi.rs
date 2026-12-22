@@ -210,6 +210,25 @@ pub extern "C" fn coxhup_learn_commit(
     session.decoder.learn_commit(&record);
 }
 
+/// Apply negative feedback to candidates the user skipped over.
+/// `texts_tsv` contains one candidate text per line.
+#[no_mangle]
+pub extern "C" fn coxhup_learn_rejection(session: *mut CoxhupSession, texts_tsv: *const c_char) {
+    if session.is_null() || texts_tsv.is_null() {
+        return;
+    }
+    let Ok(texts_tsv) = (unsafe { CStr::from_ptr(texts_tsv) }).to_str() else {
+        return;
+    };
+    let texts: Vec<String> = texts_tsv
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let session = unsafe { &*session };
+    session.decoder.learn_rejection(&texts);
+}
+
 #[no_mangle]
 pub extern "C" fn coxhup_free_string(value: *mut c_char) {
     if !value.is_null() {

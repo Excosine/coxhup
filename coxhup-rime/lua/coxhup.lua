@@ -131,12 +131,42 @@ local function learn_commit(ctx)
         end
         state.bridge.learn(state.session, full_input,
           table.concat(committed), table.concat(selections, "\n"))
+
+        local selected_keys = {}
+        local selected_texts = {}
+        local selected_by_start = {}
+        for _, entry in ipairs(chain) do
+          selected_keys[entry.key] = true
+          selected_texts[entry.text] = true
+          selected_by_start[entry.start] = entry
+        end
+        local rejected = {}
+        for _, entry in ipairs(entries) do
+          local selected = selected_by_start[entry.start]
+          if selected and entry.input == full_input and entry.rank and
+              selected.rank and entry.rank < selected.rank and
+              not selected_keys[entry.key] and not selected_texts[entry.text] then
+            rejected[entry.text] = true
+          end
+        end
+        local rejected_list = {}
+        for text in pairs(rejected) do
+          table.insert(rejected_list, text)
+        end
+        table.sort(rejected_list)
+        if #rejected_list > 0 then
+          state.bridge.reject(state.session, table.concat(rejected_list, "\n"))
+        end
       end
     end
     state.history_size = history_size
   end
   state.meta = {}
   state.last_selected = nil
+end
+
+local function is_absolute_path(path)
+  return path:match("^[A-Za-z]:[\\/]") or path:match("^[\\/]")
 end
 
 local function init(env)
@@ -150,7 +180,26 @@ local function init(env)
     end
     return
   end
-  local user_memory = config:get_string("coxhup/user_memory")
+
+  -- Package schemas may use paths relative to the Rime user directory.
+  local user_dir = nil
+  if rime_api and rime_api.get_user_data_dir then
+    user_dir = rime_api.get_user_data_dir()
+  end
+  local function resolve(path)
+    if not path or path == "" or is_absolute_path(path) then
+      return path
+    end
+    if not user_dir or user_dir == "" then
+      return path
+    end
+    return user_dir .. "/" .. path:gsub("\\", "/")
+  end
+  bridge_path = resolve(bridge_path)
+  data_dir = resolve(data_dir)
+  rust_dll = resolve(rust_dll)
+
+  local user_memory = resolve(config:get_string("coxhup/user_memory"))
   -- Test/CI override; production normally uses the schema path.
   local env_user_memory =
       os and os.getenv and os.getenv("COXHUP_USER_MEMORY")

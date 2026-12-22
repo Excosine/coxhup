@@ -1,0 +1,63 @@
+# encoding: utf-8
+#
+# Package coxhup schema: paths are relative to the Rime user data directory.
+# The package builder installs data/, lua/, and coxhup.dll beside this file.
+
+schema:
+  schema_id: coxhup
+  name: 小鹤音形（coxhup）
+  version: "0.0.2"
+  author:
+    - coxhup
+  description: |
+    coxhup 的 Rime 接入方案；路径相对于 Rime 用户数据目录。
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ 中文, ABC ]
+    abbrev: [ 中, Ａ ]
+  - name: full_shape
+    states: [ 半宽, 全宽 ]
+  - name: ascii_punct
+    states: [ 中文标点, 西文标点 ]
+    abbrev: [ '。', '．' ]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - lua_translator@coxhup_translator
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+
+coxhup:
+  bridge: lua/coxhup_bridge.dll
+  rust_dll: lua/coxhup.dll
+  data_dir: data
+  user_memory: user_memory.tsv
+
+punctuator:
+  import_preset: default
+
+key_binder:
+  import_preset: default
+
+recognizer:
+  import_preset: default
