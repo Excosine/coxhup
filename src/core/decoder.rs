@@ -311,7 +311,7 @@ impl Decoder {
             push_unique(&mut out, &mut seen, candidate);
         }
 
-        // 不截断最后的部分选择组：首字兜底候选可以排到后面的页。
+        // 不截断最后的部分选择组：首字候选可以排到后面的页。
         out
     }
 
@@ -328,7 +328,7 @@ impl Decoder {
     }
 
     /// 当前输入段的部分选择候选：首个 token 只消费输入前缀，剩余输入继续
-    /// 由 Rime 作为下一段处理。单字和词都属于这类候选，放在完整/预测候选之后。
+    /// 由 Rime 作为下一段处理。首词在前，首字在后；整体放在完整/预测候选之后。
     fn partial_selection_candidates(&self, s: &str, caret: usize) -> Vec<Candidate> {
         if s.len() < 3 {
             return Vec::new();
@@ -368,7 +368,8 @@ impl Decoder {
         words.truncate(self.config.max_partial_words);
 
         let mut out = Vec::with_capacity(chars.len() + words.len());
-        for token in chars.into_iter().chain(words) {
+        // 首词候选数量受限，放在首字候选之前；首字候选不限数量，放在最后兜底。
+        for token in words.into_iter().chain(chars) {
             let path = CandidatePath {
                 text: token.text,
                 score: token.score,
@@ -1303,6 +1304,25 @@ mod tests {
         c.iter()
             .find(|x| x.text == text)
             .unwrap_or_else(|| panic!("missing candidate {text:?} in {:?}", texts(c)))
+    }
+
+    #[test]
+    fn partial_selection_puts_words_before_chars() {
+        let d = decoder();
+        let candidates = d.partial_selection_candidates("birubi", 6);
+        let word_index = candidates
+            .iter()
+            .position(|candidate| candidate.text == "比如")
+            .expect("partial word 比如");
+        let char_index = candidates
+            .iter()
+            .position(|candidate| candidate.text == "比")
+            .expect("partial char 比");
+        assert!(
+            word_index < char_index,
+            "首词应在首字之前: {:?}",
+            texts(&candidates)
+        );
     }
 
     #[test]

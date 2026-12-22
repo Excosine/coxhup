@@ -115,7 +115,8 @@ fn word_segmentation_with_prefix_candidates() {
 fn five_key_input_is_not_rejected_by_frontend() {
     let out = run_cli("bibib\n", &[]);
     assert!(out.contains(" 1. 比比  (b)"), "output:\n{out}");
-    assert!(out.contains(" 2. 比\n"), "output:\n{out}");
+    assert!(out.contains(" 2. 逼逼\n"), "output:\n{out}");
+    assert!(out.contains(" 6. 比\n"), "output:\n{out}");
     assert!(
         out.contains("共 74 个候选（显示前 20 个）"),
         "output:\n{out}"
@@ -289,11 +290,13 @@ fn multi_marker_and_unified_hints() {
         "output:\n{out}"
     );
     assert!(
-        out.contains(" 1. 权力  (p)\n 2. 权利状  (l)\n 3. 权利者  (e)\n 4. 全\n 5. 权\n"),
+        out.contains(
+            " 1. 权力  (p)\n 2. 权利状  (l)\n 3. 权利者  (e)\n 4. 权利\n 5. 全\n 6. 权\n"
+        ),
         "output:\n{out}"
     );
     assert!(
-        out.contains(" 1. 权利  (d)\n 2. 全\n 3. 权\n"),
+        out.contains(" 1. 权利  (d)\n 2. 权力\n 3. 全\n 4. 权\n"),
         "output:\n{out}"
     );
     assert_eq!(
