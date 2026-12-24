@@ -235,6 +235,37 @@ fn partial_selection_builds_name_one_character_at_a_time() {
 }
 
 #[test]
+fn partial_selection_prefers_plain_character_when_shape_overlaps_next_code() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let mut ime = VirtualIme::new();
+    for ch in "anbo".chars() {
+        ime.push_char(ch);
+    }
+    let candidates = ime.candidates(&decoder);
+    let an = candidates
+        .iter()
+        .find(|candidate| candidate.text == "安")
+        .expect("partial candidate 安");
+    assert_eq!(an.consumed, 2, "安 should consume only an, not shape b");
+    select_text(&mut ime, &decoder, "安");
+    let after = ime.candidates(&decoder);
+    assert!(
+        after.iter().any(|candidate| candidate.text == "柏"),
+        "remaining bo should offer 柏: {:?}",
+        after.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    select_text(&mut ime, &decoder, "柏");
+    assert_eq!(ime.committed(), "安柏");
+}
+
+#[test]
 fn default_limit_truncates_and_reports_total() {
     let out = run_cli("bi\n", &[]);
     assert!(out.contains(" 1. 比  (b)"), "output:\n{out}");

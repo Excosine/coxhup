@@ -334,24 +334,33 @@ impl Decoder {
             return Vec::new();
         }
 
-        let mut by_text: HashMap<String, TokenOption> = HashMap::new();
+        let mut by_text: HashMap<String, (TokenOption, bool)> = HashMap::new();
         for token in self.tokens_at(s, 0) {
             if token.end >= s.len() {
                 continue;
             }
+            // 同一文本可能有多个 token，例如“安”既可以只消费 an，也可以
+            // 消费 anb（把 b 当形码）。优先保留能让剩余输入完整解码的变体，
+            // 避免把下一字（如“柏”的 bo）的拼音首键误当成形码。
+            let suffix_complete = self.has_complete_decode(&s[token.end..]);
             let replace = match by_text.get(&token.text) {
                 None => true,
-                Some(old) => {
-                    token.end > old.end || (token.end == old.end && token.score > old.score)
+                Some((old, old_suffix_complete)) => {
+                    if suffix_complete != *old_suffix_complete {
+                        suffix_complete
+                    } else {
+                        token.end > old.end
+                            || (token.end == old.end && token.score > old.score)
+                    }
                 }
             };
             if replace {
-                by_text.insert(token.text.clone(), token);
+                by_text.insert(token.text.clone(), (token, suffix_complete));
             }
         }
         let mut chars: Vec<TokenOption> = Vec::new();
         let mut words: Vec<TokenOption> = Vec::new();
-        for token in by_text.into_values() {
+        for (token, _) in by_text.into_values() {
             if token.char_len == 1 {
                 chars.push(token);
             } else {
@@ -979,6 +988,10 @@ impl Decoder {
             }
         }
         *vec = out;
+    }
+
+    fn has_complete_decode(&self, s: &str) -> bool {
+        !s.is_empty() && !self.decode_complete(s).is_empty()
     }
 
     fn decode_complete(&self, s: &str) -> Vec<CandidatePath> {
