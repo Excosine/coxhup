@@ -1447,15 +1447,22 @@ impl Backend for Decoder {
                 self.config.sentence_word_promotion_threshold,
             );
         }
-        // 多步组合再记录一次完整文本，让“常被一起选”的 2+2 组合有独立权重；
-        // 单步选择已经记录了候选文本，不重复加一。
+        // 多步组合，或手动分词后一次选中的多段完整候选，都作为一个整体
+        // 记录完整文本；单步普通候选不重复加一。手动完整候选的 step.text
+        // 已经等于 record.text，因此只对真正的多步链额外累加一次。
+        let manual_composite = record.selections.len() == 1
+            && record
+                .selections
+                .first()
+                .is_some_and(|step| step.segments.len() > 1);
+        let composite = record.selections.len() > 1 || manual_composite;
         if record.selections.len() > 1 {
             user.bump(&record.text);
         }
 
-        // 多步组出来的词没有直接命中基础词表时，保存为用户自组词；
+        // 多步/手动多段组出来的词没有直接命中基础词表时，保存为用户自组词；
         // 它使用各步实际消费的基础码（去掉形码）拼接。
-        if record.selections.len() > 1 {
+        if composite {
             let mut base = String::new();
             let mut all_have_base = true;
             for step in &record.selections {
@@ -1776,6 +1783,26 @@ mod tests {
             "candidates: {:?}",
             texts(&c)
         );
+    }
+
+    #[test]
+    fn manual_full_composite_is_learned_as_user_word() {
+        let d = decoder();
+        let record = LearningRecord {
+            input: "lmlm".to_string(),
+            text: "连脸".to_string(),
+            selections: vec![LearningSelection {
+                text: "连脸".to_string(),
+                segments: vec!["连".to_string(), "脸".to_string()],
+                consumed: 4,
+                predicted: None,
+                rank: None,
+                base: Some("lmlm".to_string()),
+            }],
+        };
+        d.learn_commit(&record);
+        assert!(d.user_memory().has_word("连脸", "lmlm"));
+        assert!(d.user_memory().count("连脸") > 0.0);
     }
 
     #[test]
