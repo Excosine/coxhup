@@ -61,6 +61,7 @@ coxhup:
   data_dir: D:/code/coxhup/data
   user_memory: D:/code/coxhup/rime-user/user_memory.tsv
   max_input_len: 32
+  debug_log: false
 
 punctuator:
   import_preset: default

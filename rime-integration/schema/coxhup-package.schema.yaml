@@ -55,6 +55,7 @@ coxhup:
   data_dir: data
   user_memory: user_memory.tsv
   max_input_len: 32
+  debug_log: false
 
 punctuator:
   import_preset: default

@@ -17,6 +17,7 @@ local state = {
   meta = {},
   last_selected = nil,
   max_input_len = 32,
+  debug = false,
 }
 
 local function load_bridge(path)
@@ -29,6 +30,22 @@ local function load_bridge(path)
     return nil, tostring(module)
   end
   return module
+end
+
+local function debug_log(message)
+  if not state.debug then
+    return
+  end
+  local base = os and os.getenv and os.getenv("TEMP")
+  if not base then
+    return
+  end
+  local file = io.open(base .. "/coxhup-learn.log", "a")
+  if file then
+    local stamp = os.date and os.date("%Y-%m-%d %H:%M:%S") or ""
+    file:write(stamp .. " " .. tostring(message) .. "\n")
+    file:close()
+  end
 end
 
 local function candidate_key(input, start, end_pos, text)
@@ -109,8 +126,17 @@ local function learn_commit(ctx)
   local full_input = ctx.input or ""
   local history = ctx.commit_history
   local history_size = history and history.size or 0
-  if history_size > (state.history_size or 0) and history then
+  debug_log(string.format("commit_event input=[%s] history=%d stored=%d",
+    full_input, history_size, state.history_size or 0))
+  -- Rime's commit_history size is not monotonic across compositions (it can
+  -- restart at 1), so do not use history.size > state.history_size to decide
+  -- whether this notifier invocation is a new commit. commit_notifier itself
+  -- only fires for a commit.
+  if history then
     local record = history:back()
+    debug_log(string.format("commit input=[%s] history=%d record=%s type=%s last=%s",
+      full_input, history_size, tostring(record and record.text),
+      tostring(record and record.type), tostring(state.last_selected)))
     if record and record.type == "coxhup" and full_input ~= "" then
       local entries = {}
       for _, meta in pairs(state.meta or {}) do
@@ -118,7 +144,13 @@ local function learn_commit(ctx)
       end
       local chain = find_chain(entries, full_input, #full_input,
         record.text, state.last_selected)
+      debug_log(string.format("chain=%s", chain and tostring(#chain) or "nil"))
       if chain then
+        for _, entry in ipairs(chain) do
+          debug_log(string.format("step text=%s start=%s end=%s input=[%s]",
+            entry.text, tostring(entry.start), tostring(entry.end_pos),
+            entry.input))
+        end
         local committed = {}
         local selections = {}
         for _, entry in ipairs(chain) do
@@ -174,6 +206,11 @@ end
 
 local function init(env)
   local config = env.engine.schema.config
+  if config.get_bool then
+    state.debug = config:get_bool("coxhup/debug_log") == true
+  end
+  debug_log(string.format("init debug=%s user_memory=%s",
+    tostring(state.debug), tostring(config:get_string("coxhup/user_memory"))))
   local bridge_path = config:get_string("coxhup/bridge")
   local data_dir = config:get_string("coxhup/data_dir")
   local rust_dll = config:get_string("coxhup/rust_dll")
@@ -264,12 +301,16 @@ local function init(env)
         local full_input = ctx.input or ""
         local key_name =
             candidate_key(full_input, selected.start, selected._end, selected.text)
+        debug_log(string.format("select input=[%s] text=%s start=%s end=%s known=%s",
+          full_input, selected.text, tostring(selected.start),
+          tostring(selected._end), tostring(state.meta[key_name] ~= nil)))
         if state.meta[key_name] then
           state.last_selected = key_name
         end
       end)
     state.commit_connection = context.commit_notifier:connect(
       function(ctx)
+        debug_log("commit_notifier")
         if state.session then
           learn_commit(ctx)
         end
@@ -295,6 +336,8 @@ local function translate(input, seg, env)
     return
   end
   local full_input = context and context.input or input
+  debug_log(string.format("translate input=[%s] caret=%s rows=%d",
+    full_input, tostring(caret), #rows))
   for _, row in ipairs(rows) do
     local consumed = row.consumed
     if consumed > #input then

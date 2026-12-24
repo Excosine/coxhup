@@ -332,6 +332,21 @@ Rime 允许在部分选择后继续修改剩余输入。例如输入 `anbbo` 选
 `find_chain` 因此按候选的起止位置和文本匹配链，而不再要求链中每一步的 `input`
 都等于最终完整输入，否则组合词会被误判为无法学习。
 
+学习不能依赖 `commit_history.size` 单调递增。Rime 在切换焦点或开始新组合后，
+历史大小可能回退；曾经用 `history.size > state.history_size` 判断“这是新提交”，
+会在 `history=1`、已记录 `2` 时静默跳过该次学习。现在改为 `commit_notifier`
+每次触发时直接取 `history:back()` 处理，历史大小只用于调试日志。
+
+排查时可在 schema 中打开：
+
+```yaml
+coxhup:
+  debug_log: true
+```
+
+日志写入 `%TEMP%\coxhup-learn.log`，包含 `translate`、`select`、
+`commit_notifier`、`commit_event`、`chain` 和逐步 `step` 记录。
+
 ## 8. Rime schema 与 UI
 
 开发 schema：
