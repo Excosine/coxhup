@@ -373,13 +373,13 @@ impl Decoder {
                 continue;
             }
             // 同一文本可能有多个 token，例如“安”既可以只消费 an，也可以
-            // 消费 anb（把 b 当形码）。先保留可行变体；只有 none 可行时
-            // 才退回到原来的单一候选选择。
-            let suffix_complete = self.has_complete_decode(&s[token.end..]);
+            // 消费 anb（把 b 当形码）。先保留能让剩余输入继续成立的变体；
+            // 这里不能要求剩余输入已经能组成完整候选：用户可能还在继续输入。
+            let suffix_legal = self.has_legal_prefix(&s[token.end..]);
             by_text
                 .entry(token.text.clone())
                 .or_default()
-                .push((token, suffix_complete));
+                .push((token, suffix_legal));
         }
 
         let mut groups: Vec<PartialTokenGroup> = Vec::new();
@@ -1079,6 +1079,22 @@ impl Decoder {
 
     fn has_complete_decode(&self, s: &str) -> bool {
         !s.is_empty() && !self.decode_complete(s).is_empty()
+    }
+
+    /// Whether `s` is a legal input prefix, not necessarily a complete word.
+    /// For example `yaniua` is not complete, but it can be parsed as `亚妮` plus
+    /// the still-incomplete prefix `ua`, so partial selection must keep variants
+    /// that leave it as the remaining input.
+    fn has_legal_prefix(&self, s: &str) -> bool {
+        if s.is_empty() {
+            return false;
+        }
+        if self.has_complete_decode(s) {
+            return true;
+        }
+        self.tokens_at(s, 0)
+            .iter()
+            .any(|token| token.end < s.len())
     }
 
     fn decode_complete(&self, s: &str) -> Vec<CandidatePath> {

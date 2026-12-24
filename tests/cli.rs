@@ -131,7 +131,7 @@ fn multi_word_candidates() {
     assert!(!out.contains("比如比如"), "output:\n{out}");
     assert!(out.contains("比如"), "output:\n{out}");
     assert!(out.contains("必入"), "output:\n{out}");
-    assert!(out.contains("共 71 个候选\n"), "output:\n{out}");
+    assert!(out.contains("共 72 个候选\n"), "output:\n{out}");
 }
 
 #[test]
@@ -232,6 +232,31 @@ fn partial_selection_builds_name_one_character_at_a_time() {
         select_text(&mut ime, &decoder, ch);
     }
     assert_eq!(ime.committed(), "安娜丝塔夏");
+}
+
+#[test]
+fn partial_selection_keeps_variant_when_suffix_is_a_legal_prefix() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let candidates = decoder.candidates("wodyaniua");
+    let wo: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| candidate.text == "沃")
+        .collect();
+    assert_eq!(wo.len(), 3, "candidates: {:?}", candidates);
+    assert_eq!(
+        wo.iter().map(|candidate| candidate.consumed).collect::<Vec<_>>(),
+        vec![4, 3, 2]
+    );
+    assert_eq!(wo[0].hint.as_deref(), Some("-dy"));
+    assert_eq!(wo[1].hint.as_deref(), Some("-d"));
+    assert_eq!(wo[2].hint.as_deref(), None);
 }
 
 #[test]
