@@ -141,6 +141,26 @@ struct TokenOption {
 }
 
 #[derive(Debug, Clone)]
+struct PartialTokenGroup {
+    text: String,
+    char_len: usize,
+    score: f64,
+    variants: Vec<TokenOption>,
+}
+
+fn token_shape_marker(s: &str, token: &TokenOption) -> String {
+    let mut marker = String::new();
+    for span in &token.spans {
+        if span.char_end > span.pinyin_end {
+            if let Some(part) = s.get(span.pinyin_end..span.char_end) {
+                marker.push_str(part);
+            }
+        }
+    }
+    marker
+}
+
+#[derive(Debug, Clone)]
 struct PartialPath {
     score: f64,
     text: String,
@@ -307,8 +327,21 @@ impl Decoder {
             push_unique(&mut out, &mut seen, candidate);
         }
         // 部分选择服务于生僻字、专名和句子，放在最后，不抢占常用完整候选。
+        // 同一文本允许出现不同消费长度的歧义变体；只按 (text, consumed, hint)
+        // 去重，不能用全局文本去重把变体吃掉。
+        let mut partial_seen: HashSet<(String, usize, Option<String>)> = HashSet::new();
         for candidate in partial {
-            push_unique(&mut out, &mut seen, candidate);
+            if seen.contains(&candidate.text) {
+                continue;
+            }
+            let key = (
+                candidate.text.clone(),
+                candidate.consumed,
+                candidate.hint.clone(),
+            );
+            if partial_seen.insert(key) {
+                out.push(candidate);
+            }
         }
 
         // 不截断最后的部分选择组：首字候选可以排到后面的页。
@@ -334,64 +367,118 @@ impl Decoder {
             return Vec::new();
         }
 
-        let mut by_text: HashMap<String, (TokenOption, bool)> = HashMap::new();
+        let mut by_text: HashMap<String, Vec<(TokenOption, bool)>> = HashMap::new();
         for token in self.tokens_at(s, 0) {
             if token.end >= s.len() {
                 continue;
             }
             // 同一文本可能有多个 token，例如“安”既可以只消费 an，也可以
-            // 消费 anb（把 b 当形码）。优先保留能让剩余输入完整解码的变体，
-            // 避免把下一字（如“柏”的 bo）的拼音首键误当成形码。
+            // 消费 anb（把 b 当形码）。先保留可行变体；只有 none 可行时
+            // 才退回到原来的单一候选选择。
             let suffix_complete = self.has_complete_decode(&s[token.end..]);
-            let replace = match by_text.get(&token.text) {
-                None => true,
-                Some((old, old_suffix_complete)) => {
-                    if suffix_complete != *old_suffix_complete {
-                        suffix_complete
-                    } else {
-                        token.end > old.end
-                            || (token.end == old.end && token.score > old.score)
-                    }
-                }
-            };
-            if replace {
-                by_text.insert(token.text.clone(), (token, suffix_complete));
-            }
+            by_text
+                .entry(token.text.clone())
+                .or_default()
+                .push((token, suffix_complete));
         }
-        let mut chars: Vec<TokenOption> = Vec::new();
-        let mut words: Vec<TokenOption> = Vec::new();
-        for (token, _) in by_text.into_values() {
-            if token.char_len == 1 {
-                chars.push(token);
+
+        let mut groups: Vec<PartialTokenGroup> = Vec::new();
+        for (text, variants) in by_text {
+            let has_complete = variants.iter().any(|(_, complete)| *complete);
+            let mut selected: Vec<TokenOption> = if has_complete {
+                variants
+                    .into_iter()
+                    .filter_map(|(token, complete)| if complete { Some(token) } else { None })
+                    .collect()
             } else {
-                words.push(token);
+                let mut fallback: Vec<TokenOption> =
+                    variants.into_iter().map(|(token, _)| token).collect();
+                fallback.sort_by(|a, b| {
+                    b.end
+                        .cmp(&a.end)
+                        .then_with(|| b.score.total_cmp(&a.score))
+                        .then_with(|| a.text.cmp(&b.text))
+                });
+                fallback.truncate(1);
+                fallback
+            };
+            // 同一组内消费多的在前；同长度按原分数排序。
+            selected.sort_by(|a, b| {
+                b.end
+                    .cmp(&a.end)
+                    .then_with(|| b.score.total_cmp(&a.score))
+                    .then_with(|| a.text.cmp(&b.text))
+            });
+            selected.dedup_by(|a, b| a.end == b.end);
+            if selected.is_empty() {
+                continue;
+            }
+            let score = selected
+                .iter()
+                .map(|token| token.score)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let char_len = selected[0].char_len;
+            groups.push(PartialTokenGroup {
+                text,
+                char_len,
+                score,
+                variants: selected,
+            });
+        }
+
+        let mut chars: Vec<PartialTokenGroup> = Vec::new();
+        let mut words: Vec<PartialTokenGroup> = Vec::new();
+        for group in groups {
+            if group.char_len == 1 {
+                chars.push(group);
+            } else {
+                words.push(group);
             }
         }
-        let sort_tokens = |a: &TokenOption, b: &TokenOption| {
+        let sort_groups = |a: &PartialTokenGroup, b: &PartialTokenGroup| {
             b.score
                 .total_cmp(&a.score)
                 .then_with(|| a.text.cmp(&b.text))
         };
-        chars.sort_by(sort_tokens);
-        words.sort_by(sort_tokens);
+        chars.sort_by(sort_groups);
+        words.sort_by(sort_groups);
         words.truncate(self.config.max_partial_words);
 
-        let mut out = Vec::with_capacity(chars.len() + words.len());
+        let mut out = Vec::new();
         // 首词候选数量受限，放在首字候选之前；首字候选不限数量，放在最后兜底。
-        for token in words.into_iter().chain(chars) {
-            let path = CandidatePath {
-                text: token.text,
-                score: token.score,
-                spans: token.spans,
-                base: token.base,
-                segments: token.segments,
-            };
-            if let Some(candidate) = self
-                .candidates_from_paths(std::slice::from_ref(&path), token.end, None, caret)
-                .into_iter()
-                .next()
-            {
-                out.push(candidate);
+        for group in words.into_iter().chain(chars) {
+            let ambiguous = group.variants.len() > 1;
+            for token in group.variants {
+                let marker = if ambiguous {
+                    let shape = token_shape_marker(s, &token);
+                    if shape.is_empty() {
+                        String::new()
+                    } else {
+                        format!("-{shape}")
+                    }
+                } else {
+                    String::new()
+                };
+                let path = CandidatePath {
+                    text: token.text,
+                    score: token.score,
+                    spans: token.spans,
+                    base: token.base,
+                    segments: token.segments,
+                };
+                if let Some(mut candidate) = self
+                    .candidates_from_paths(std::slice::from_ref(&path), token.end, None, caret)
+                    .into_iter()
+                    .next()
+                {
+                    if !marker.is_empty() {
+                        candidate.hint = Some(match candidate.hint.take() {
+                            Some(hint) if !hint.is_empty() => format!("{marker} {hint}"),
+                            _ => marker,
+                        });
+                    }
+                    out.push(candidate);
+                }
             }
         }
         out

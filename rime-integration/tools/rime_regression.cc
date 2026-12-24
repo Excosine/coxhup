@@ -301,19 +301,22 @@ int main(int argc, char** argv) {
   int failures = 0;
   std::vector<CandidateView> candidates;
 
-  if (!Candidate(&probe, "ni", "你", "(r)", &candidates)) {
+  if (!Candidate(&probe, "ni", "你", "r", &candidates)) {
     ++failures;
   }
   if (!Candidate(&probe, "qrli", "权利", nullptr, &candidates)) {
     ++failures;
   }
-  if (!Candidate(&probe, "ksge", "空格", "(m)", &candidates)) {
+  if (!Candidate(&probe, "anbbb", "安", "-b", &candidates)) {
+    ++failures;
+  }
+  if (!Candidate(&probe, "ksge", "空格", "m", &candidates)) {
     ++failures;
   }
   if (!Candidate(&probe, "uzvuddtu", "守株待兔", nullptr, &candidates)) {
     ++failures;
   }
-  if (!Candidate(&probe, "qrml", "权利", "(i)", &candidates)) {
+  if (!Candidate(&probe, "qrml", "权利", "i", &candidates)) {
     ++failures;
   }
   if (!Candidate(&probe, "yiqinuli", "一起努力", nullptr, &candidates)) {

@@ -235,6 +235,31 @@ fn partial_selection_builds_name_one_character_at_a_time() {
 }
 
 #[test]
+fn partial_selection_keeps_ambiguous_variants_with_shape_marker() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let candidates = decoder.candidates("anbbb");
+    let ans: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| candidate.text == "安")
+        .collect();
+    assert_eq!(ans.len(), 2, "candidates: {:?}", candidates);
+    assert!(
+        ans[0].consumed > ans[1].consumed,
+        "longer consumption should come first: {:?}",
+        ans
+    );
+    assert_eq!(ans[0].hint.as_deref(), Some("-b"));
+    assert_eq!(ans[1].hint.as_deref(), None);
+}
+
+#[test]
 fn partial_selection_prefers_plain_character_when_shape_overlaps_next_code() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let decoder = Decoder::load(
@@ -321,9 +346,7 @@ fn multi_marker_and_unified_hints() {
         "output:\n{out}"
     );
     assert!(
-        out.contains(
-            " 1. 权力  (p)\n 2. 权利状  (l)\n 3. 权利者  (e)\n 4. 权利\n 5. 全\n 6. 权\n"
-        ),
+        out.contains(" 1. 权力  (p)\n 2. 权利状  (l)\n 3. 权利者  (e)\n 4. 权利\n 5. 全\n 6. 权\n"),
         "output:\n{out}"
     );
     assert!(

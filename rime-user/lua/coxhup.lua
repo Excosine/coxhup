@@ -300,7 +300,7 @@ local function translate(input, seg, env)
     if consumed > #input then
       consumed = #input
     end
-    local comment = row.hint ~= "" and ("(" .. row.hint .. ")") or ""
+    local comment = row.hint or ""
     local start_pos = seg.start
     local end_pos = seg.start + consumed
     local key = candidate_key(full_input, start_pos, end_pos, row.text)
