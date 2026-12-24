@@ -235,6 +235,38 @@ fn partial_selection_builds_name_one_character_at_a_time() {
 }
 
 #[test]
+fn apostrophe_creates_hard_dp_boundaries_and_allows_full_or_partial_candidates() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let decoder = Decoder::load(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+    )
+    .expect("load real decoder data");
+
+    let candidates = decoder.candidates("wod'yaniua");
+    let wo: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| candidate.text == "沃")
+        .collect();
+    assert_eq!(wo.len(), 1, "candidates: {:?}", candidates);
+    assert_eq!(wo[0].consumed, 4);
+
+    let candidates = decoder.candidates("an'bo");
+    let an_bo = candidates
+        .iter()
+        .find(|candidate| candidate.text == "安柏")
+        .expect("full candidate across a hard boundary");
+    assert_eq!(an_bo.consumed, 5);
+    assert_eq!(an_bo.base.as_deref(), Some("anbo"));
+    let an = candidates
+        .iter()
+        .find(|candidate| candidate.text == "安")
+        .expect("partial candidate at the first boundary");
+    assert_eq!(an.consumed, 3);
+}
+
+#[test]
 fn partial_selection_keeps_variant_when_suffix_is_a_legal_prefix() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let decoder = Decoder::load(
@@ -251,7 +283,9 @@ fn partial_selection_keeps_variant_when_suffix_is_a_legal_prefix() {
         .collect();
     assert_eq!(wo.len(), 3, "candidates: {:?}", candidates);
     assert_eq!(
-        wo.iter().map(|candidate| candidate.consumed).collect::<Vec<_>>(),
+        wo.iter()
+            .map(|candidate| candidate.consumed)
+            .collect::<Vec<_>>(),
         vec![4, 3, 2]
     );
     assert_eq!(wo[0].hint.as_deref(), Some("-dy"));

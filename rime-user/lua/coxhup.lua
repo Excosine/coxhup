@@ -59,7 +59,12 @@ local function find_chain(entries, full_input, input_len, committed, last_key)
   -- by start/end/text instead of requiring every entry to have full_input.
   local by_start = {}
   for _, entry in ipairs(entries) do
-    if entry.start < entry.end_pos and entry.end_pos <= input_len then
+    -- A single candidate that already consumes the whole input must not hide a
+    -- real multi-step selection (for example an'bo -> 安 + 柏). It is still
+    -- considered as a fallback below when no split chain exists.
+    local whole_input_candidate = entry.start == 0 and entry.end_pos == input_len
+    if entry.start < entry.end_pos and entry.end_pos <= input_len and
+        not whole_input_candidate then
       by_start[entry.start] = by_start[entry.start] or {}
       table.insert(by_start[entry.start], entry)
     end
@@ -113,13 +118,17 @@ local function find_chain(entries, full_input, input_len, committed, last_key)
     end
   end
 
+  local chain = dfs(0, 0, input_len, committed)
+  if chain then
+    return chain
+  end
   for _, entry in ipairs(entries) do
     if entry.input == full_input and entry.start == 0 and
         entry.end_pos == input_len and entry.text == committed then
       return {entry}
     end
   end
-  return dfs(0, 0, input_len, committed)
+  return nil
 end
 
 local function learn_commit(ctx)

@@ -178,6 +178,68 @@ struct CandidatePath {
     segments: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct InputSegment {
+    start: usize,
+    end: usize,
+    /// Raw end position after any delimiters following this segment. Selecting a
+    /// partial candidate for this segment should consume these delimiters too.
+    next_start: usize,
+}
+
+fn split_input_segments(s: &str) -> Vec<InputSegment> {
+    let bytes = s.as_bytes();
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    for i in 0..=bytes.len() {
+        if i == bytes.len() || bytes[i] == b'\'' {
+            if i > start {
+                segments.push(InputSegment {
+                    start,
+                    end: i,
+                    next_start: 0,
+                });
+            }
+            start = i + 1;
+        }
+    }
+    for idx in 0..segments.len() {
+        segments[idx].next_start = segments
+            .get(idx + 1)
+            .map(|next| next.start)
+            .unwrap_or(bytes.len());
+    }
+    segments
+}
+
+fn combine_paths(
+    left: &CandidatePath,
+    right: &CandidatePath,
+    right_offset: usize,
+) -> CandidatePath {
+    let mut text = String::with_capacity(left.text.len() + right.text.len());
+    text.push_str(&left.text);
+    text.push_str(&right.text);
+    let mut base = String::with_capacity(left.base.len() + right.base.len());
+    base.push_str(&left.base);
+    base.push_str(&right.base);
+    let mut spans = left.spans.clone();
+    spans.extend(right.spans.iter().map(|span| HintSpan {
+        pinyin_end: span.pinyin_end + right_offset,
+        char_end: span.char_end + right_offset,
+        ch: span.ch,
+    }));
+    let mut segments = left.segments.clone();
+    segments.extend(right.segments.iter().cloned());
+    CandidatePath {
+        text,
+        score: left.score + right.score,
+        spans,
+        base,
+        segments,
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PredictionPath {
     text: String,
@@ -292,12 +354,92 @@ impl Decoder {
         let normalized = input.to_ascii_lowercase();
         if normalized.is_empty()
             || normalized.len() > self.config.max_input_len
-            || !normalized.bytes().all(|b| b.is_ascii_lowercase())
+            || !normalized
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'\'')
         {
             return Vec::new();
         }
         let caret = caret.min(normalized.len());
-        self.query_normalized(&normalized, caret)
+        if normalized.contains('\'') {
+            self.query_segmented(&normalized, caret)
+        } else {
+            self.query_normalized(&normalized, caret)
+        }
+    }
+
+    /// Manual segmentation with `'` is a hard DP boundary: tokens may not cross
+    /// a segment, but complete candidates can be formed by concatenating the
+    /// complete candidates of each segment.
+    fn query_segmented(&self, s: &str, caret: usize) -> Vec<Candidate> {
+        let segments = split_input_segments(s);
+        if segments.is_empty() {
+            return Vec::new();
+        }
+        let segment_paths: Vec<Vec<CandidatePath>> = segments
+            .iter()
+            .map(|segment| self.decode_complete(&s[segment.start..segment.end]))
+            .collect();
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+
+        if segment_paths.iter().all(|paths| !paths.is_empty()) {
+            let mut combinations = vec![CandidatePath {
+                text: String::new(),
+                score: 0.0,
+                spans: Vec::new(),
+                base: String::new(),
+                segments: Vec::new(),
+            }];
+            for (idx, paths) in segment_paths.iter().enumerate() {
+                let offset = segments[idx].start;
+                let mut next = Vec::new();
+                for left in &combinations {
+                    for right in paths {
+                        next.push(combine_paths(left, right, offset));
+                    }
+                }
+                next.sort_by(|a, b| {
+                    b.score
+                        .total_cmp(&a.score)
+                        .then_with(|| a.text.cmp(&b.text))
+                });
+                next.truncate(self.config.max_candidates);
+                combinations = next;
+            }
+            for path in combinations {
+                for candidate in
+                    self.candidates_from_paths(std::slice::from_ref(&path), s.len(), None, caret)
+                {
+                    push_unique(&mut out, &mut seen, candidate);
+                }
+            }
+        }
+
+        // A candidate that ends exactly at the first segment is a partial
+        // candidate for the whole composition. Its consumed range includes the
+        // delimiters so Rime leaves the next segment ready for selection.
+        if segments.len() > 1 {
+            let first = segments[0];
+            for path in &segment_paths[0] {
+                let mut mapped = path.clone();
+                for span in &mut mapped.spans {
+                    span.pinyin_end += first.start;
+                    span.char_end += first.start;
+                }
+                for candidate in self.candidates_from_paths(
+                    std::slice::from_ref(&mapped),
+                    first.next_start,
+                    None,
+                    caret,
+                ) {
+                    push_unique(&mut out, &mut seen, candidate);
+                }
+            }
+        }
+
+        out
     }
 
     fn query_normalized(&self, s: &str, caret: usize) -> Vec<Candidate> {
@@ -1092,9 +1234,7 @@ impl Decoder {
         if self.has_complete_decode(s) {
             return true;
         }
-        self.tokens_at(s, 0)
-            .iter()
-            .any(|token| token.end < s.len())
+        self.tokens_at(s, 0).iter().any(|token| token.end < s.len())
     }
 
     fn decode_complete(&self, s: &str) -> Vec<CandidatePath> {
