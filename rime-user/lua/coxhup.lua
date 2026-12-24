@@ -37,10 +37,12 @@ local function candidate_key(input, start, end_pos, text)
 end
 
 local function find_chain(entries, full_input, input_len, committed, last_key)
+  -- Rime allows editing the remaining input after a partial selection. Earlier
+  -- selected candidates therefore keep an older input snapshot; match the chain
+  -- by start/end/text instead of requiring every entry to have full_input.
   local by_start = {}
   for _, entry in ipairs(entries) do
-    if entry.input == full_input and entry.start < entry.end_pos and
-        entry.end_pos <= input_len then
+    if entry.start < entry.end_pos and entry.end_pos <= input_len then
       by_start[entry.start] = by_start[entry.start] or {}
       table.insert(by_start[entry.start], entry)
     end

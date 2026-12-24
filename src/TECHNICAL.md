@@ -322,6 +322,11 @@ state.meta[key] = { input, start, end_pos, text, segments, consumed,
 `find_chain` 重建多步选择链，调用 `learn`；同段中排名更高但未被选中的候选调用
 `reject`。
 
+Rime 允许在部分选择后继续修改剩余输入。例如输入 `anbbo` 选“安”后再补一个形码
+`m`，最终输入变成 `anbbom`，前面“安”的候选元数据仍保存着旧输入 `anbbo`。
+`find_chain` 因此按候选的起止位置和文本匹配链，而不再要求链中每一步的 `input`
+都等于最终完整输入，否则组合词会被误判为无法学习。
+
 ## 8. Rime schema 与 UI
 
 开发 schema：
