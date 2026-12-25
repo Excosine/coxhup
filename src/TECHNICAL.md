@@ -360,6 +360,15 @@ Rime 允许在部分选择后继续修改剩余输入。例如输入 `anbbo` 选
 会在 `history=1`、已记录 `2` 时静默跳过该次学习。现在改为 `commit_notifier`
 每次触发时直接取 `history:back()` 处理，历史大小只用于调试日志。
 
+Rime 还可能对同一个 context 多次调用 Lua translator 的 `init`。每次 `init`
+都必须重新连接 `select_notifier` 和 `commit_notifier`；旧代码只在 context
+对象变化时重连，Rime 重建 translator 后旧连接失效，会表现为提交正常上屏
+但学习全部静默停止。
+
+`commit_notifier` 只代表一次完整组合的最终提交，部分选择本身不是提交；部分
+选择状态体现为 `translate` 里的 `partial_state=true`（光标停在输入内部）。
+`post_select` 是选择后 Rime 当前指向的候选，不一定是刚刚选中的那个。
+
 排查时可在 schema 中打开：
 
 ```yaml
@@ -367,8 +376,9 @@ coxhup:
   debug_log: true
 ```
 
-日志写入 `%TEMP%\coxhup-learn.log`，包含 `translate`、`select`、
-`commit_notifier`、`commit_event`、`chain` 和逐步 `step` 记录。
+日志写入 `%TEMP%\coxhup-learn.log`，包含 `translate`（带 `partial_state`）、
+`post_select`、`commit_notifier`、`commit_event`、`chain` 和逐步 `step`
+记录。
 
 ## 8. Rime schema 与 UI
 

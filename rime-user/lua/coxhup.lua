@@ -173,8 +173,9 @@ local function learn_commit(ctx)
             entry.base or "",
           }, "\t"))
         end
-        state.bridge.learn(state.session, full_input,
+        local learn_result = state.bridge.learn(state.session, full_input,
           table.concat(committed), table.concat(selections, "\n"))
+        debug_log(string.format("learn_result=%s", tostring(learn_result)))
 
         local selected_keys = {}
         local selected_texts = {}
@@ -290,7 +291,12 @@ local function init(env)
   end
 
   local context = env.engine.context
-  if context and state.context ~= context then
+  if context then
+    local changed = state.context ~= context
+    -- The translator can be re-initialized more than once for the same Rime
+    -- context. Rime may drop the old notifier subscriptions at that point, so
+    -- reattach them on every init; otherwise commits silently stop learning
+    -- until the next full restart.
     if state.select_connection then
       state.select_connection:disconnect()
     end
@@ -298,9 +304,13 @@ local function init(env)
       state.commit_connection:disconnect()
     end
     state.context = context
-    state.history_size = context.commit_history.size
-    state.meta = {}
-    state.last_selected = nil
+    if changed then
+      state.history_size = context.commit_history.size
+      state.meta = {}
+      state.last_selected = nil
+    end
+    debug_log(string.format("init_context changed=%s context=%s",
+      tostring(changed), tostring(context)))
     state.select_connection = context.select_notifier:connect(
       function(ctx)
         local selected = ctx:get_selected_candidate()
@@ -310,7 +320,7 @@ local function init(env)
         local full_input = ctx.input or ""
         local key_name =
             candidate_key(full_input, selected.start, selected._end, selected.text)
-        debug_log(string.format("select input=[%s] text=%s start=%s end=%s known=%s",
+        debug_log(string.format("post_select input=[%s] text=%s start=%s end=%s known=%s",
           full_input, selected.text, tostring(selected.start),
           tostring(selected._end), tostring(state.meta[key_name] ~= nil)))
         if state.meta[key_name] then
@@ -345,8 +355,9 @@ local function translate(input, seg, env)
     return
   end
   local full_input = context and context.input or input
-  debug_log(string.format("translate input=[%s] caret=%s rows=%d",
-    full_input, tostring(caret), #rows))
+  local partial_state = #full_input > 0 and caret < #full_input
+  debug_log(string.format("translate input=[%s] caret=%s rows=%d partial_state=%s",
+    full_input, tostring(caret), #rows, tostring(partial_state)))
   for _, row in ipairs(rows) do
     local consumed = row.consumed
     if consumed > #input then
