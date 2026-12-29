@@ -281,6 +281,46 @@ mod tests {
     static SERIAL: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
+    fn ffi_reads_personal_lm_marker_and_learns_context() {
+        let dir = std::env::temp_dir().join(format!(
+            "coxhup-ffi-lm-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("base_table.tsv"), "神\tuf\tke\t1\n里\tli\tbb\t1\n").unwrap();
+        fs::write(dir.join("char_freq.tsv"), "神\t100\n里\t100\n").unwrap();
+        fs::write(dir.join("word_lexicon.tsv"), "神里\tuf li\t100\n").unwrap();
+        fs::write(dir.join("personal_lm.enabled"), "1\n").unwrap();
+
+        let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
+        let session = coxhup_open(dir_c.as_ptr(), ptr::null());
+        assert!(!session.is_null());
+        let input = CString::new("uf li").unwrap();
+        let committed = CString::new("神里").unwrap();
+        let selections = CString::new("神\t神\t1\t\t0\tuf\n里\t里\t1\t\t0\tli\n").unwrap();
+        coxhup_learn_commit(
+            session,
+            input.as_ptr(),
+            committed.as_ptr(),
+            selections.as_ptr(),
+        );
+        coxhup_close(session);
+
+        let saved = fs::read_to_string(dir.join("user_memory.lm.tsv")).unwrap();
+        assert!(
+            saved.contains("U\t"),
+            "personal lm cannot be empty: {saved:?}"
+        );
+        assert!(
+            saved.contains("B\t"),
+            "personal lm has no context bigram: {saved:?}"
+        );
+        assert!(saved.contains("神里") || saved.contains("神\t里"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ffi_round_trip() {
         let dir = std::env::temp_dir().join(format!(
             "coxhup-ffi-{}-{}",
