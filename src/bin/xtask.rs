@@ -2,6 +2,7 @@
 
 use std::env;
 use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
@@ -68,23 +69,25 @@ fn main() {
 fn print_help() {
     println!(
         "Usage:
-  cargo xtask package [--skip-tests] [--skip-lexicon] [--bridge PATH] [--lm PATH] [--out-dir PATH]
+  cargo xtask package [--debug] [--skip-lexicon] [--bridge PATH] [--lm PATH] [--out-dir PATH]
   cargo xtask schema [--check]
 
-`package` builds release binaries, runs tests, rebuilds lexicon.bin, finds or
-builds coxhup_bridge.dll, renders the Rime schema, stages the package, and
-creates the zip. `schema` renders the development schema from the single
-template."
+`package` builds the release runtime and utility only, rebuilds lexicon.bin,
+finds or builds coxhup_bridge.dll, renders the Rime schema, stages the package,
+and creates the zip. It does not run tests by default.
+With `--debug`, it uses the debug profile, runs tests, and builds all debug
+tools before packaging. `schema` renders the development schema from the
+single template."
     );
 }
 
 #[derive(Debug)]
 struct PackageOptions {
-    skip_tests: bool,
+    debug: bool,
     skip_lexicon: bool,
     bridge: Option<PathBuf>,
     lm: Option<PathBuf>,
-    out_dir: PathBuf,
+    out_dir: Option<PathBuf>,
 }
 
 struct SchemaPaths {
@@ -106,29 +109,36 @@ fn run_package(args: &[String]) -> Result<(), String> {
     let options = parse_package_options(args)?;
     let repo = repo_root();
 
-    if !options.skip_tests {
-        let test_temp = repo.join("target/test-tmp");
-        fs::create_dir_all(&test_temp)
-            .map_err(|error| format!("create test temp directory: {error}"))?;
-        run_cargo_with_env(
+    if options.debug {
+        // Debug mode is the only mode that builds/runs the test harness and all
+        // development/test binaries.
+        run_cargo(&repo, &["test"])?;
+        run_cargo(&repo, &["build"])?;
+    } else {
+        // Release packaging deliberately builds only the runtime library and
+        // the shipped utility; tests and dev-only tools are not compiled.
+        run_cargo(
             &repo,
-            &["test", "--release"],
-            &[("TEMP", test_temp.as_path()), ("TMP", test_temp.as_path())],
+            &["build", "--release", "--lib", "--bin", "user_memory"],
         )?;
     }
 
-    run_cargo(&repo, &["build", "--release"])?;
     if !options.skip_lexicon {
-        run_cargo(&repo, &["run", "--release", "--bin", "build_lexicon"])?;
+        if options.debug {
+            run_cargo(&repo, &["run", "--bin", "build_lexicon"])?;
+        } else {
+            run_cargo(&repo, &["run", "--release", "--bin", "build_lexicon"])?;
+        }
     }
 
     let bridge = find_or_build_bridge(&repo, options.bridge.as_deref())?;
     write_dev_schema(&repo)?;
 
-    let out_root = if options.out_dir.is_absolute() {
-        options.out_dir.clone()
-    } else {
-        repo.join(&options.out_dir)
+    let out_root = match options.out_dir.as_deref() {
+        Some(path) if path.is_absolute() => path.to_path_buf(),
+        Some(path) => repo.join(path),
+        None if options.debug => repo.join("target/rime-user-package-debug"),
+        None => repo.join("target/rime-user-package"),
     };
     let user_dir = out_root.join("rime-user");
     let zip = out_root.join("rime-user.zip");
@@ -141,8 +151,21 @@ fn run_package(args: &[String]) -> Result<(), String> {
     fs::create_dir_all(user_dir.join("data"))
         .map_err(|error| format!("create package data directory: {error}"))?;
 
-    let rust_dll = repo.join("target/release/coxhup.dll");
-    let memory_exe = repo.join("target/release/user_memory.exe");
+    let artifact_dir = repo.join(if options.debug {
+        "target/debug"
+    } else {
+        "target/release"
+    });
+    let rust_dll = artifact_dir.join(if cfg!(windows) {
+        "coxhup.dll"
+    } else {
+        "libcoxhup.so"
+    });
+    let memory_exe = artifact_dir.join(if cfg!(windows) {
+        "user_memory.exe"
+    } else {
+        "user_memory"
+    });
     require_file(&rust_dll)?;
     require_file(&memory_exe)?;
 
@@ -282,16 +305,16 @@ fn render_schema(repo: &Path, values: &SchemaPaths) -> Result<String, String> {
 
 fn parse_package_options(args: &[String]) -> Result<PackageOptions, String> {
     let mut options = PackageOptions {
-        skip_tests: false,
+        debug: false,
         skip_lexicon: false,
         bridge: None,
         lm: None,
-        out_dir: PathBuf::from("target/rime-user-package"),
+        out_dir: None,
     };
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "--skip-tests" => options.skip_tests = true,
+            "--debug" => options.debug = true,
             "--skip-lexicon" => options.skip_lexicon = true,
             "--help" | "-h" => {
                 print_help();
@@ -306,7 +329,7 @@ fn parse_package_options(args: &[String]) -> Result<PackageOptions, String> {
                 match flag {
                     "--bridge" => options.bridge = Some(PathBuf::from(value)),
                     "--lm" => options.lm = Some(PathBuf::from(value)),
-                    "--out-dir" => options.out_dir = PathBuf::from(value),
+                    "--out-dir" => options.out_dir = Some(PathBuf::from(value)),
                     _ => unreachable!(),
                 }
             }
@@ -318,15 +341,14 @@ fn parse_package_options(args: &[String]) -> Result<PackageOptions, String> {
 }
 
 fn run_cargo(repo: &Path, args: &[&str]) -> Result<(), String> {
-    run_cargo_with_env(repo, args, &[])
-}
-
-fn run_cargo_with_env(repo: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Result<(), String> {
+    let temp = repo.join("target/cargo-tmp");
+    fs::create_dir_all(&temp).map_err(|error| format!("create cargo temp directory: {error}"))?;
     let mut command = Command::new("cargo");
-    command.args(args).current_dir(repo);
-    for (key, value) in envs {
-        command.env(key, value);
-    }
+    command
+        .args(args)
+        .current_dir(repo)
+        .env("TEMP", &temp)
+        .env("TMP", &temp);
     println!("==> cargo {}", args.join(" "));
     let status = command
         .status()
@@ -421,35 +443,167 @@ fn zip_directory(user_dir: &Path, zip: &Path) -> Result<(), String> {
         fs::remove_file(zip)
             .map_err(|error| format!("remove old zip {}: {error}", zip.display()))?;
     }
-    if cfg!(windows) {
-        let script = "$ErrorActionPreference='Stop'; Compress-Archive -Path (Join-Path $env:COXHUP_PACKAGE_DIR '*') -DestinationPath $env:COXHUP_PACKAGE_ZIP -Force";
-        let mut last_error = None;
-        for shell in ["pwsh", "powershell"] {
-            let status = Command::new(shell)
-                .args(["-NoProfile", "-Command", script])
-                .env("COXHUP_PACKAGE_DIR", user_dir)
-                .env("COXHUP_PACKAGE_ZIP", zip)
-                .status();
-            match status {
-                Ok(status) if status.success() => return Ok(()),
-                Ok(status) => last_error = Some(format!("{shell} exited with {status}")),
-                Err(error) => last_error = Some(format!("{shell}: {error}")),
-            }
-        }
-        return Err(last_error.unwrap_or_else(|| "failed to create zip".to_string()));
+    let mut files = Vec::new();
+    collect_zip_files(user_dir, user_dir, &mut files)?;
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+
+    let file =
+        fs::File::create(zip).map_err(|error| format!("create zip {}: {error}", zip.display()))?;
+    let mut out = BufWriter::new(file);
+    let mut central = Vec::new();
+    let mut offset = 0u64;
+    const DOS_DATE: u16 = 0x0021; // 1980-01-01
+    const DOS_TIME: u16 = 0;
+    const FLAGS: u16 = 0x0800; // UTF-8 names
+
+    for (path, name) in files {
+        let data = fs::read(&path)
+            .map_err(|error| format!("read package file {}: {error}", path.display()))?;
+        let name_bytes = name.as_bytes();
+        let name_len =
+            u16::try_from(name_bytes.len()).map_err(|_| format!("zip path too long: {name}"))?;
+        let size =
+            u32::try_from(data.len()).map_err(|_| format!("file too large for zip: {name}"))?;
+        let crc = crc32(&data);
+
+        write_u32(&mut out, 0x0403_4b50)?;
+        write_u16(&mut out, 20)?;
+        write_u16(&mut out, FLAGS)?;
+        write_u16(&mut out, 0)?;
+        write_u16(&mut out, DOS_TIME)?;
+        write_u16(&mut out, DOS_DATE)?;
+        write_u32(&mut out, crc)?;
+        write_u32(&mut out, size)?;
+        write_u32(&mut out, size)?;
+        write_u16(&mut out, name_len)?;
+        write_u16(&mut out, 0)?;
+        out.write_all(name_bytes)
+            .map_err(|error| format!("write zip entry name: {error}"))?;
+        out.write_all(&data)
+            .map_err(|error| format!("write zip entry data: {error}"))?;
+
+        central.push(CentralZipEntry {
+            name: name_bytes.to_vec(),
+            crc,
+            size,
+            offset: u32::try_from(offset).map_err(|_| "zip offset exceeds 4 GiB".to_string())?,
+        });
+        offset = offset
+            .checked_add(30 + name_bytes.len() as u64 + data.len() as u64)
+            .ok_or_else(|| "zip offset overflow".to_string())?;
     }
-    let zip_text = zip
-        .to_str()
-        .ok_or_else(|| "zip path is not valid UTF-8".to_string())?;
-    let status = Command::new("zip")
-        .args(["-qr", zip_text, "."])
-        .current_dir(user_dir)
-        .status()
-        .map_err(|error| format!("run zip: {error}"))?;
-    if !status.success() {
-        return Err(format!("zip failed with {status}"));
+
+    let central_offset = offset;
+    for entry in &central {
+        let name_len =
+            u16::try_from(entry.name.len()).map_err(|_| "zip central name too long".to_string())?;
+        write_u32(&mut out, 0x0201_4b50)?;
+        write_u16(&mut out, 20)?;
+        write_u16(&mut out, 20)?;
+        write_u16(&mut out, FLAGS)?;
+        write_u16(&mut out, 0)?;
+        write_u16(&mut out, DOS_TIME)?;
+        write_u16(&mut out, DOS_DATE)?;
+        write_u32(&mut out, entry.crc)?;
+        write_u32(&mut out, entry.size)?;
+        write_u32(&mut out, entry.size)?;
+        write_u16(&mut out, name_len)?;
+        write_u16(&mut out, 0)?;
+        write_u16(&mut out, 0)?;
+        write_u16(&mut out, 0)?;
+        write_u16(&mut out, 0)?;
+        write_u32(&mut out, 0)?;
+        write_u32(&mut out, entry.offset)?;
+        out.write_all(&entry.name)
+            .map_err(|error| format!("write central directory name: {error}"))?;
+        offset = offset
+            .checked_add(46 + entry.name.len() as u64)
+            .ok_or_else(|| "zip central directory offset overflow".to_string())?;
+    }
+
+    let central_size = offset - central_offset;
+    let count = u16::try_from(central.len())
+        .map_err(|_| "too many files for this zip writer".to_string())?;
+    write_u32(&mut out, 0x0605_4b50)?;
+    write_u16(&mut out, 0)?;
+    write_u16(&mut out, 0)?;
+    write_u16(&mut out, count)?;
+    write_u16(&mut out, count)?;
+    write_u32(
+        &mut out,
+        u32::try_from(central_size).map_err(|_| "central directory too large".to_string())?,
+    )?;
+    write_u32(
+        &mut out,
+        u32::try_from(central_offset)
+            .map_err(|_| "central directory offset too large".to_string())?,
+    )?;
+    write_u16(&mut out, 0)?;
+    out.flush()
+        .map_err(|error| format!("flush zip {}: {error}", zip.display()))?;
+    Ok(())
+}
+
+struct CentralZipEntry {
+    name: Vec<u8>,
+    crc: u32,
+    size: u32,
+    offset: u32,
+}
+
+fn collect_zip_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(PathBuf, String)>,
+) -> Result<(), String> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)
+        .map_err(|error| format!("read package directory {}: {error}", dir.display()))?
+    {
+        entries.push(
+            entry
+                .map_err(|error| format!("read package directory entry: {error}"))?
+                .path(),
+        );
+    }
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_zip_files(root, &path, out)?;
+        } else if path.is_file() {
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| format!("path outside package: {}", path.display()))?;
+            let name = relative.to_string_lossy().replace('\\', "/");
+            out.push((path, name));
+        }
     }
     Ok(())
+}
+
+fn write_u16(out: &mut impl Write, value: u16) -> Result<(), String> {
+    out.write_all(&value.to_le_bytes())
+        .map_err(|error| format!("write zip: {error}"))
+}
+
+fn write_u32(out: &mut impl Write, value: u32) -> Result<(), String> {
+    out.write_all(&value.to_le_bytes())
+        .map_err(|error| format!("write zip: {error}"))
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for byte in data {
+        crc ^= *byte as u32;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xedb8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
 }
 
 fn resolve_path(repo: &Path, path: &Path) -> PathBuf {
@@ -489,6 +643,15 @@ fn copy_file(source: &Path, destination: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_defaults_to_release_and_debug_flag_switches_profile() {
+        let release = parse_package_options(&[]).unwrap();
+        assert!(!release.debug);
+        assert!(release.out_dir.is_none());
+        let debug = parse_package_options(&["--debug".to_string()]).unwrap();
+        assert!(debug.debug);
+    }
 
     #[test]
     fn renders_all_schema_placeholders() {

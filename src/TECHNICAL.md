@@ -66,7 +66,7 @@ src/
 
 rime-user/            开发用 Rime 用户目录的源文件
 rime-integration/     Lua bridge、C 头文件、schema 模板、打包安装和真实 Rime 回归工具
-scripts/              LM 获取、回归测试脚本；build-release.ps1 是 cargo 入口的兼容包装
+scripts/              LM 获取和回归测试脚本
 data/                 字表、字频、词表源数据
 ```
 
@@ -500,15 +500,14 @@ coxhup:
 
 一键编译并打包：
 
-```powershell
+```text
 cargo xtask package
 ```
 
-默认会依次执行：
+默认是 release 模式，不运行测试，也不编译测试工具。执行内容：
 
 ```text
-cargo test --release
-cargo build --release
+cargo build --release --lib --bin user_memory
 cargo run --release --bin build_lexicon
 查找或构建 coxhup_bridge.dll
 生成开发 schema
@@ -524,19 +523,43 @@ target/rime-user-package/rime-user
 target/rime-user-package/rime-user.zip
 ```
 
+调试模式：
+
+```text
+cargo xtask package --debug
+```
+
+`--debug` 会：
+
+```text
+cargo test
+cargo build
+cargo run --bin build_lexicon
+```
+
+即运行测试、编译所有开发/测试工具，并打包 debug 产物到：
+
+```text
+target/rime-user-package-debug/rime-user
+target/rime-user-package-debug/rime-user.zip
+```
+
+默认 zip 由 Rust 直接写入，不依赖 PowerShell 或其他外部压缩工具；当前采用
+store（不压缩）方式，因此 zip 体积会比压缩包大。
+
 可用参数：
 
 ```text
---skip-tests       跳过 Rust 测试
---skip-lexicon     不重新生成 lexicon.bin
---bridge <path>    指定 Lua bridge 路径
---lm <path>        指定 lm.gram
---out-dir <path>   指定打包输出目录
+--debug             使用 debug profile，运行测试并编译全部工具
+--skip-lexicon      不重新生成 lexicon.bin
+--bridge <path>     指定 Lua bridge 路径
+--lm <path>         指定 lm.gram
+--out-dir <path>    指定打包输出目录
 ```
 
 只生成开发 schema：
 
-```powershell
+```text
 cargo xtask schema
 cargo xtask schema --check
 ```
@@ -544,7 +567,6 @@ cargo xtask schema --check
 如果 `target/coxhup_bridge.dll` 不存在，`cargo xtask package` 会依次尝试常见的
 已安装位置；都找不到且存在 `upstream/lua`、`target/rime_lua.lib` 时，会尝试调用
 MSVC 构建。否则用 `--bridge` 指定已有 bridge。当前仓库不包含这些 C++ 构建依赖。
-`scripts/build-release.ps1` 仅作为兼容包装，内部调用 `cargo xtask package`；
 本仓库不包含 GitHub Actions。
 
 发布环境把包安装到默认 Rime 用户目录 `%APPDATA%\Rime`，并运行
