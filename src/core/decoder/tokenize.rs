@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::HashSet;
 
 impl Decoder {
     pub(crate) fn max_word_chars(&self) -> usize {

@@ -49,7 +49,11 @@ impl Decoder {
     pub(crate) fn decode_complete(&self, s: &str) -> Vec<CandidatePath> {
         self.decode_complete_internal(s, true)
     }
-    pub(crate) fn decode_complete_internal(&self, s: &str, apply_personal: bool) -> Vec<CandidatePath> {
+    pub(crate) fn decode_complete_internal(
+        &self,
+        s: &str,
+        apply_personal: bool,
+    ) -> Vec<CandidatePath> {
         let l = s.len();
         let max_chars = self.config.max_chars;
         let beam_k = self.effective_k(l);

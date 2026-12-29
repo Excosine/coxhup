@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::HashSet;
 
 impl Decoder {
     pub(crate) fn candidates_from_paths(

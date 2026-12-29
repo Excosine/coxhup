@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::HashSet;
 
 impl Decoder {
     pub(crate) fn partial_selection_candidates(&self, s: &str, caret: usize) -> Vec<Candidate> {
