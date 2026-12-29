@@ -35,9 +35,21 @@ Weasel 或 librime。
 ```text
 src/
   core/
-    decoder.rs        输入解析、候选路径、排序、预测、部分选择、学习
+    decoder/
+      mod.rs          Decoder 公开 API、输入解析、查询编排
+      config.rs       DecoderConfig / ScoringWeights
+      types.rs        内部 token/path 类型和分段辅助
+      tokenize.rs     单字/词 token 生成与词表前缀查询
+      dp.rs           完整候选 DP、beam、剪枝
+      predict.rs      单字/半音预测
+      partial.rs      部分选择与消歧义
+      segment.rs      手动 `'` 硬边界分词
+      score.rs        评分、LM、PersonalLm、候选转换
+      learning.rs     提交学习、删除、持久化
+      tests.rs        单元测试
     lexicon.rs        词表加载、紧凑二进制格式、查询索引
     user.rs           候选计数、临时/半永久用户词、衰减、手动删除
+    personal_lm.rs    本地个性化上下文 bigram 残差模型
     lm.rs             octagram .gram 词序列模型读取和打分
   ffi.rs              C ABI 和会话生命周期
   bin/
