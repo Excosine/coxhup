@@ -35,6 +35,9 @@ Weasel 或 librime。
 ```text
 src/
   core/
+    mod.rs            模块声明和核心 re-export
+    char_table.rs     字表类型、TSV 解析和字表测试
+    backend.rs        Candidate / Backend trait
     decoder/
       mod.rs          Decoder 公开 API、输入解析、查询编排
       config.rs       DecoderConfig / ScoringWeights
@@ -57,12 +60,13 @@ src/
     build_lexicon.rs  从 word_lexicon.tsv 生成 data/lexicon.bin
     user_memory.rs    用户记忆命令行管理工具
     lm_query.rs       LM 调试工具
+    xtask.rs          Cargo 构建/打包任务（cargo xtask package）
   tablegen/           上游数据抓取和表生成逻辑
   ui/                 CLI 批处理界面
 
 rime-user/            开发用 Rime 用户目录的源文件
-rime-integration/     Lua bridge、C 头文件、打包安装和真实 Rime 回归工具
-scripts/              打包、LM 获取、回归测试脚本
+rime-integration/     Lua bridge、C 头文件、schema 模板、打包安装和真实 Rime 回归工具
+scripts/              LM 获取、回归测试脚本；build-release.ps1 是 cargo 入口的兼容包装
 data/                 字表、字频、词表源数据
 ```
 
@@ -428,17 +432,26 @@ coxhup:
 
 ## 8. Rime schema 与 UI
 
-开发 schema：
+唯一 schema 模板：
+
+```text
+rime-integration/schema/coxhup.schema.yaml.in
+```
+
+开发 schema 由模板生成：
 
 ```text
 rime-user/coxhup.schema.yaml
 ```
 
-打包 schema：
+打包 schema 只存在于打包产物中：
 
 ```text
-rime-integration/schema/coxhup-package.schema.yaml
+target/rime-user-package/rime-user/coxhup.schema.yaml
 ```
+
+模板中的 `@BRIDGE@`、`@RUST_DLL@`、`@DATA_DIR@`、`@USER_MEMORY@`
+由 `cargo xtask` 替换；不再维护两份独立的 schema 文件。
 
 处理器顺序：
 
@@ -481,35 +494,27 @@ coxhup:
   user_memory: user_memory.tsv
 ```
 
-开发 schema 使用 `D:/code/coxhup/...` 绝对路径；部署时使用打包版本。
+开发 schema 使用仓库绝对路径；打包 schema 使用相对路径。两者都由同一个模板生成。
 
 ## 9. 构建和打包
 
-Rust：
+一键编译并打包：
 
 ```powershell
+cargo xtask package
+```
+
+默认会依次执行：
+
+```text
+cargo test --release
 cargo build --release
 cargo run --release --bin build_lexicon
-```
-
-Lua bridge（清理前使用的构建方式）：
-
-```powershell
-call "D:\Application\visual_studio\VC\Auxiliary\Build\vcvars64.bat"
-cl /nologo /std:c++17 /EHsc /utf-8 /LD `
-  /I <lua-headers> /I rime-integration\include `
-  rime-integration\lua\coxhup_bridge.cc `
-  /Fe:target\coxhup_bridge.dll `
-  /link target\rime_lua.lib
-```
-
-`target/rime_lua.lib` 可从当前 Weasel 的 `rime.dll` 导出生成，Lua 头文件来自
-Lua 5.4。当前仓库不包含这些构建依赖。
-
-打包：
-
-```powershell
-.\scripts\package.ps1
+查找或构建 coxhup_bridge.dll
+生成开发 schema
+生成打包 schema
+组装 package
+生成 zip
 ```
 
 输出：
@@ -519,24 +524,28 @@ target/rime-user-package/rime-user
 target/rime-user-package/rime-user.zip
 ```
 
-一键构建并打包：
-
-```powershell
-.\scripts\build-release.ps1
-```
-
-默认会依次执行 Rust release 构建、Rust 测试、`lexicon.bin` 生成、bridge 查找和
-打包。可用参数：
+可用参数：
 
 ```text
--SkipTests       跳过 Rust 测试
--FetchLm         缺少 data/lm.gram 时下载模型
--BridgeDll <path> 指定 Lua bridge 路径
+--skip-tests       跳过 Rust 测试
+--skip-lexicon     不重新生成 lexicon.bin
+--bridge <path>    指定 Lua bridge 路径
+--lm <path>        指定 lm.gram
+--out-dir <path>   指定打包输出目录
 ```
 
-如果 `target/coxhup_bridge.dll` 不存在，脚本会依次尝试常见的已安装位置；都找不到时
-需要使用 `-BridgeDll`，或在恢复 `upstream/lua`、`target/rime_lua.lib` 后重新构建
-bridge。本仓库不包含 GitHub Actions。
+只生成开发 schema：
+
+```powershell
+cargo xtask schema
+cargo xtask schema --check
+```
+
+如果 `target/coxhup_bridge.dll` 不存在，`cargo xtask package` 会依次尝试常见的
+已安装位置；都找不到且存在 `upstream/lua`、`target/rime_lua.lib` 时，会尝试调用
+MSVC 构建。否则用 `--bridge` 指定已有 bridge。当前仓库不包含这些 C++ 构建依赖。
+`scripts/build-release.ps1` 仅作为兼容包装，内部调用 `cargo xtask package`；
+本仓库不包含 GitHub Actions。
 
 发布环境把包安装到默认 Rime 用户目录 `%APPDATA%\Rime`，并运行
 `WeaselDeployer.exe /deploy`。

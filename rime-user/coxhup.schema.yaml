@@ -1,12 +1,15 @@
 # encoding: utf-8
 #
+# coxhup Rime schema.
+# Source: rime-integration/schema/coxhup.schema.yaml.in
+# Render with: cargo xtask schema (development) or cargo xtask package (package)
+#
 # coxhup 通过 Rime 内置 librime-lua 接入 Rust 解码核心。
 # 要求：
 #   - rime.lua 定义 coxhup_translator = require("coxhup")；
 #   - lua/coxhup.lua 是 Lua 适配层；
 #   - lua/coxhup_bridge.dll 是 Lua C 模块；
 #   - lua/coxhup.dll 是 Rust 核心（由 bridge 动态加载）。
-# 当前路径是开发机绝对路径；迁移目录或发布 recipe 时需同步修改。
 
 schema:
   schema_id: coxhup

@@ -1,7 +1,15 @@
 # encoding: utf-8
 #
-# Package coxhup schema: paths are relative to the Rime user data directory.
-# The package builder installs data/, lua/, and coxhup.dll beside this file.
+# coxhup Rime schema.
+# Source: rime-integration/schema/coxhup.schema.yaml.in
+# Render with: cargo xtask schema (development) or cargo xtask package (package)
+#
+# coxhup 通过 Rime 内置 librime-lua 接入 Rust 解码核心。
+# 要求：
+#   - rime.lua 定义 coxhup_translator = require("coxhup")；
+#   - lua/coxhup.lua 是 Lua 适配层；
+#   - lua/coxhup_bridge.dll 是 Lua C 模块；
+#   - lua/coxhup.dll 是 Rust 核心（由 bridge 动态加载）。
 
 schema:
   schema_id: coxhup
@@ -10,7 +18,8 @@ schema:
   author:
     - coxhup
   description: |
-    coxhup 的 Rime 接入方案；路径相对于 Rime 用户数据目录。
+    coxhup 的 Rime 接入方案。
+    候选、分词、预测、提示和用户记忆由 Rust 核心提供，经 Lua translator 接入 Rime。
 
 switches:
   - name: ascii_mode
@@ -50,10 +59,10 @@ speller:
   delimiter: " '"
 
 coxhup:
-  bridge: lua/coxhup_bridge.dll
-  rust_dll: lua/coxhup.dll
-  data_dir: data
-  user_memory: user_memory.tsv
+  bridge: @BRIDGE@
+  rust_dll: @RUST_DLL@
+  data_dir: @DATA_DIR@
+  user_memory: @USER_MEMORY@
   max_input_len: 32
   debug_log: false
   personal_lm: false
