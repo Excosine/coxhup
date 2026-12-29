@@ -5,6 +5,7 @@
 //! All lifecycle and candidate semantics stay in the Rust core.
 
 use std::ffi::{CStr, CString};
+use std::fs;
 use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::ptr;
@@ -43,6 +44,12 @@ pub extern "C" fn coxhup_open(
         PathBuf::from(path)
     };
     let mut config = DecoderConfig::default();
+    // The Lua init writes this small marker from the Rime schema toggle. Keeping
+    // the actual gate on the Rust side avoids rebuilding the Lua bridge just to
+    // pass one boolean.
+    if let Ok(flag) = fs::read_to_string(data_dir.join("personal_lm.enabled")) {
+        config.personal_lm_enabled = matches!(flag.trim(), "1" | "true" | "on");
+    }
     let lm_path = data_dir.join("lm.gram");
     if lm_path.exists() {
         config.language_model = Some(lm_path);

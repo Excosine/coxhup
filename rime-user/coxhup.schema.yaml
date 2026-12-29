@@ -62,6 +62,7 @@ coxhup:
   user_memory: D:/code/coxhup/rime-user/user_memory.tsv
   max_input_len: 32
   debug_log: false
+  personal_lm: false
 
 punctuator:
   import_preset: default

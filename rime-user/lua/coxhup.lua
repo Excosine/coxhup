@@ -264,8 +264,29 @@ local function init(env)
   if env_user_memory and #env_user_memory > 0 then
     user_memory = env_user_memory
   end
+
+  local personal_lm = false
+  if config.get_bool then
+    personal_lm = config:get_bool("coxhup/personal_lm") == true
+  end
+  -- The Rust decoder is opened through the existing bridge, so communicate the
+  -- one schema boolean through a tiny marker file in the data directory.
+  local marker_path = data_dir .. "/personal_lm.enabled"
+  local marker_file = io.open(marker_path, "w")
+  if marker_file then
+    marker_file:write(personal_lm and "1" or "0")
+    marker_file:close()
+  else
+    personal_lm = false
+    if log and log.warning then
+      log.warning("coxhup: 无法写入个人语言模型开关 " .. marker_path)
+    end
+  end
+  debug_log(string.format("personal_lm=%s", tostring(personal_lm)))
+
   local key = table.concat({
     bridge_path, data_dir, rust_dll, user_memory or "",
+    tostring(personal_lm),
   }, "\0")
   if state.key ~= key then
     if state.bridge and state.session then

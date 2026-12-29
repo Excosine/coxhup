@@ -5,6 +5,7 @@ use std::path::Path;
 pub mod decoder;
 pub mod lexicon;
 pub mod lm;
+pub mod personal_lm;
 pub mod user;
 
 pub use decoder::{Decoder, DecoderConfig, ScoringWeights};

@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::core::personal_lm::{now_seconds, PersonalLm};
 use crate::core::{
     Backend, Candidate, CharInfo, CharTable, LearningRecord, Lexicon, OctagramLm, TableError,
     UserMemory,
@@ -42,6 +43,20 @@ pub struct DecoderConfig {
     pub max_partial_words: usize,
     /// 部分选择候选的输入覆盖精确分权重；只影响部分选择排序。
     pub partial_precision_weight: f64,
+    /// 是否启用本地个性化上下文语言模型。
+    pub personal_lm_enabled: bool,
+    /// 上下文残差分的权重；只做小幅修正。
+    pub personal_lm_weight: f64,
+    /// 上下文保留多少个词。
+    pub personal_lm_context_len: usize,
+    /// 个人上下文统计的半衰期（天）。
+    pub personal_lm_half_life_days: f64,
+    /// 一个 bigram 至少出现多少次才参与残差分。
+    pub personal_lm_min_pair_count: f64,
+    /// 单个候选上下文残差分的上限。
+    pub personal_lm_cap: f64,
+    /// 预测候选每补出一个未输入键的轻微惩罚。
+    pub prediction_untyped_penalty: f64,
     /// 预测候选被选中时的用户计数权重。
     pub prediction_user_weight: f64,
     /// 用户选择计数带来的得分增益系数。
@@ -84,6 +99,13 @@ impl Default for DecoderConfig {
             max_multiword_candidates: 20,
             max_partial_words: 5,
             partial_precision_weight: 0.1,
+            personal_lm_enabled: false,
+            personal_lm_weight: 0.1,
+            personal_lm_context_len: 2,
+            personal_lm_half_life_days: 90.0,
+            personal_lm_min_pair_count: 1.0,
+            personal_lm_cap: 2.0,
+            prediction_untyped_penalty: 0.1,
             prediction_user_weight: 0.5,
             user_boost: 0.6,
             user_high_frequency_threshold: 2.0,
@@ -120,6 +142,8 @@ pub struct Decoder {
     /// 用户记忆独立于静态词表；`RefCell` 让 `Backend::learn_commit(&self)` 能更新它。
     user: RefCell<UserMemory>,
     user_path: Option<PathBuf>,
+    personal_lm: RefCell<PersonalLm>,
+    personal_lm_path: Option<PathBuf>,
     lm: Option<OctagramLm>,
 }
 
@@ -213,6 +237,14 @@ fn split_input_segments(s: &str) -> Vec<InputSegment> {
             .unwrap_or(bytes.len());
     }
     segments
+}
+
+fn personal_lm_sidecar(user_path: &Path) -> PathBuf {
+    let stem = user_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("user_memory");
+    user_path.with_file_name(format!("{stem}.lm.tsv"))
 }
 
 fn combine_paths(
@@ -333,6 +365,11 @@ impl Decoder {
             .language_model
             .as_deref()
             .and_then(|path| OctagramLm::load(path).ok());
+        let personal_lm_path = user_path.as_deref().map(personal_lm_sidecar);
+        let personal_lm = personal_lm_path
+            .as_deref()
+            .map(|path| PersonalLm::load(path, now_seconds(), config.personal_lm_half_life_days))
+            .unwrap_or_default();
         Self {
             chars,
             lexicon,
@@ -341,6 +378,8 @@ impl Decoder {
             word_log_total,
             user: RefCell::new(user),
             user_path,
+            personal_lm: RefCell::new(personal_lm),
+            personal_lm_path,
             lm,
         }
     }
@@ -381,7 +420,7 @@ impl Decoder {
         }
         let segment_paths: Vec<Vec<CandidatePath>> = segments
             .iter()
-            .map(|segment| self.decode_complete(&s[segment.start..segment.end]))
+            .map(|segment| self.decode_complete_internal(&s[segment.start..segment.end], false))
             .collect();
 
         let mut out = Vec::new();
@@ -411,6 +450,14 @@ impl Decoder {
                 next.truncate(self.config.max_candidates);
                 combinations = next;
             }
+            for path in &mut combinations {
+                path.score += self.personal_lm_bonus(&path.segments);
+            }
+            combinations.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.text.cmp(&b.text))
+            });
             for path in combinations {
                 for candidate in
                     self.candidates_from_paths(std::slice::from_ref(&path), s.len(), None, caret)
@@ -425,7 +472,16 @@ impl Decoder {
         // delimiters so Rime leaves the next segment ready for selection.
         if segments.len() > 1 {
             let first = segments[0];
-            for path in &segment_paths[0] {
+            let mut first_paths = segment_paths[0].clone();
+            for path in &mut first_paths {
+                path.score += self.personal_lm_bonus(&path.segments);
+            }
+            first_paths.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.text.cmp(&b.text))
+            });
+            for path in &first_paths {
                 let mut mapped = path.clone();
                 for span in &mut mapped.spans {
                     span.pinyin_end += first.start;
@@ -563,7 +619,9 @@ impl Decoder {
                 .map(|token| {
                     // 部分选择的精确性：覆盖的输入越多，剩余越少。
                     let precision = token.end as f64 / s.len() as f64;
-                    token.score + self.config.partial_precision_weight * precision
+                    token.score
+                        + self.config.partial_precision_weight * precision
+                        + self.personal_lm_bonus(&token.segments)
                 })
                 .fold(f64::NEG_INFINITY, f64::max);
             let char_len = selected[0].char_len;
@@ -777,19 +835,23 @@ impl Decoder {
             };
             let key = (code.as_bytes()[1] as char).to_string();
             let text = info.ch.to_string();
+            let segment = text.clone();
+            let score = self.char_score(info)
+                + self.personal_lm_bonus(std::slice::from_ref(&segment))
+                - self.config.prediction_untyped_penalty;
             out.push(PredictionPath {
                 text: text.clone(),
                 key,
                 path: CandidatePath {
                     text,
-                    score: self.char_score(info),
+                    score,
                     spans: vec![HintSpan {
                         pinyin_end: s.len(),
                         char_end: s.len(),
                         ch: info.ch,
                     }],
                     base: code.clone(),
-                    segments: vec![info.ch.to_string()],
+                    segments: vec![segment],
                 },
             });
         }
@@ -826,16 +888,19 @@ impl Decoder {
                 if path.segments.len() > 1 {
                     continue;
                 }
+                let score = path.score - self.config.prediction_untyped_penalty;
                 let replace = best
                     .get(&path.text)
-                    .map_or(true, |old| path.score > old.path.score);
+                    .map_or(true, |old| score > old.path.score);
                 if replace {
+                    let mut scored_path = path.clone();
+                    scored_path.score = score;
                     best.insert(
                         path.text.clone(),
                         PredictionPath {
                             text: path.text.clone(),
                             key: (second as char).to_string(),
-                            path: path.clone(),
+                            path: scored_path,
                         },
                     );
                 }
@@ -1003,6 +1068,19 @@ impl Decoder {
             .all_words()
             .any(|word| word.base.len() == total_len && word.base.starts_with(prefix));
         found
+    }
+
+    fn personal_lm_bonus(&self, segments: &[String]) -> f64 {
+        if !self.config.personal_lm_enabled {
+            return 0.0;
+        }
+        let lm = self.personal_lm.borrow();
+        self.config.personal_lm_weight
+            * lm.score(
+                segments,
+                self.config.personal_lm_min_pair_count,
+                self.config.personal_lm_cap,
+            )
     }
 
     fn user_boost(&self, text: &str) -> f64 {
@@ -1245,6 +1323,10 @@ impl Decoder {
     }
 
     fn decode_complete(&self, s: &str) -> Vec<CandidatePath> {
+        self.decode_complete_internal(s, true)
+    }
+
+    fn decode_complete_internal(&self, s: &str, apply_personal: bool) -> Vec<CandidatePath> {
         let l = s.len();
         let max_chars = self.config.max_chars;
         let beam_k = self.effective_k(l);
@@ -1341,6 +1423,9 @@ impl Decoder {
                 }
                 path.score += self.user_boost(&path.text);
             }
+            if apply_personal {
+                path.score += self.personal_lm_bonus(&path.segments);
+            }
         }
         all.sort_by(|a, b| {
             b.score
@@ -1400,6 +1485,14 @@ impl Decoder {
                 let user = self.user.borrow();
                 if let Err(e) = user.save(path) {
                     eprintln!("保存用户记忆失败: {e}");
+                }
+            }
+            if self.config.personal_lm_enabled {
+                self.personal_lm.borrow_mut().forget(text);
+                if let Some(path) = &self.personal_lm_path {
+                    if let Err(e) = self.personal_lm.borrow().save(path) {
+                        eprintln!("保存个人语言模型失败: {e}");
+                    }
                 }
             }
         }
@@ -1506,6 +1599,35 @@ impl Backend for Decoder {
         if let Some(path) = &self.user_path {
             if let Err(e) = user.save(path) {
                 eprintln!("保存用户记忆失败: {e}");
+            }
+        }
+
+        if self.config.personal_lm_enabled {
+            let mut words = Vec::new();
+            for step in &record.selections {
+                words.extend(
+                    step.segments
+                        .iter()
+                        .filter(|word| !word.is_empty())
+                        .cloned(),
+                );
+            }
+            if words.is_empty() && !record.text.is_empty() {
+                words.push(record.text.clone());
+            }
+            if !words.is_empty() {
+                self.personal_lm.borrow_mut().observe(
+                    &words,
+                    now_seconds(),
+                    self.config.personal_lm_half_life_days,
+                    self.config.personal_lm_context_len,
+                );
+                if let Some(path) = &self.personal_lm_path {
+                    let personal = self.personal_lm.borrow();
+                    if let Err(e) = personal.save(path) {
+                        eprintln!("保存个人语言模型失败: {e}");
+                    }
+                }
             }
         }
     }
@@ -1790,6 +1912,37 @@ mod tests {
             "candidates: {:?}",
             texts(&c)
         );
+    }
+
+    #[test]
+    fn personal_lm_learns_context_from_commits() {
+        let mut config = DecoderConfig::default();
+        config.personal_lm_enabled = true;
+        let d = decoder_with_config(config);
+
+        let commit = |text: &str| LearningRecord {
+            input: "test".to_string(),
+            text: text.to_string(),
+            selections: vec![LearningSelection {
+                text: text.to_string(),
+                segments: vec![text.to_string()],
+                consumed: 4,
+                predicted: None,
+                rank: None,
+                base: Some("test".to_string()),
+            }],
+        };
+        d.learn_commit(&commit("比如"));
+        d.learn_commit(&commit("连绵"));
+        d.learn_commit(&commit("比如"));
+
+        // Context is now “比如”, and “比如 -> 连绵” was observed.
+        assert!(
+            d.personal_lm_bonus(&["连绵".to_string()]) > 0.0,
+            "personal LM should score the contextual continuation"
+        );
+        // No “比如 -> 比如” pair: unigram frequency alone must not create a bonus.
+        assert_eq!(d.personal_lm_bonus(&["比如".to_string()]), 0.0);
     }
 
     #[test]
