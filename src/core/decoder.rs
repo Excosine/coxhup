@@ -40,6 +40,8 @@ pub struct DecoderConfig {
     pub max_multiword_candidates: usize,
     /// 部分选择中首词候选的数量上限；首字候选不限制，放在最后兜底。
     pub max_partial_words: usize,
+    /// 部分选择候选的输入覆盖精确分权重；只影响部分选择排序。
+    pub partial_precision_weight: f64,
     /// 预测候选被选中时的用户计数权重。
     pub prediction_user_weight: f64,
     /// 用户选择计数带来的得分增益系数。
@@ -81,6 +83,7 @@ impl Default for DecoderConfig {
             max_words_per_base: 64,
             max_multiword_candidates: 20,
             max_partial_words: 5,
+            partial_precision_weight: 0.1,
             prediction_user_weight: 0.5,
             user_boost: 0.6,
             user_high_frequency_threshold: 2.0,
@@ -557,7 +560,11 @@ impl Decoder {
             }
             let score = selected
                 .iter()
-                .map(|token| token.score)
+                .map(|token| {
+                    // 部分选择的精确性：覆盖的输入越多，剩余越少。
+                    let precision = token.end as f64 / s.len() as f64;
+                    token.score + self.config.partial_precision_weight * precision
+                })
                 .fold(f64::NEG_INFINITY, f64::max);
             let char_len = selected[0].char_len;
             groups.push(PartialTokenGroup {

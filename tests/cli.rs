@@ -235,6 +235,28 @@ fn partial_selection_builds_name_one_character_at_a_time() {
 }
 
 #[test]
+fn partial_selection_uses_consumption_precision_score() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut config = DecoderConfig::default();
+    config.partial_precision_weight = 10.0;
+    let decoder = Decoder::load_with_config(
+        &root.join("data/base_table.tsv"),
+        &root.join("data/char_freq.tsv"),
+        &root.join("data/word_lexicon.tsv"),
+        config,
+    )
+    .expect("load real decoder data");
+
+    let candidates = decoder.candidates("anbbb");
+    assert_eq!(
+        (candidates[0].text.as_str(), candidates[0].consumed),
+        ("安", 3),
+        "candidates: {:?}",
+        candidates
+    );
+}
+
+#[test]
 fn apostrophe_creates_hard_dp_boundaries_and_allows_full_or_partial_candidates() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let decoder = Decoder::load(
